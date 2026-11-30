@@ -1,40 +1,44 @@
+<p align="center">
+  <strong>English</strong> · <a href="./README.zh-CN.md">简体中文</a>
+</p>
+
 # MeteorCraft
 
-MeteorCraft 是面向星空摄影师的 Windows 桌面工具。你可以在纯中性灰的暗色工作台上拼接银河全景，将不同时刻拍到的流星对齐到同一片星空，再分别导出底图、流星层和合成图。原片只读，从导入到导出均可在本地离线完成。
+MeteorCraft is a Windows desktop application for nightscape and astrophotographers. In a pure neutral-grey dark workspace, you can stitch Milky Way panoramas, align meteors captured across different frames onto the same sky, and export the panorama base, transparent meteor layer, and final composite separately. Original files remain strictly read-only, and the entire workflow runs locally offline.
 
-## 下载安装（推荐）
+## Download & Install (Recommended)
 
-在本仓库的 **[Releases](../../releases)** 页面下载 Windows 64 位独立安装包 **`MeteorCraft-1.1-windows-x64.msi`**。安装包内置 Python、Qt、拼接工具和运行资源，双击安装后从开始菜单打开 **MeteorCraft 1.1**。已验证从 1.0 升级。此版本未做数字签名。
+Download the standalone Windows 64-bit installer **`MeteorCraft-1.1-windows-x64.msi`** from the **[Releases](https://github.com/menh6306-cyber/MeteorCraft/releases)** page. The installer bundles Python, Qt, stitching tools, and runtime resources—double-click to install and launch **MeteorCraft 1.1** from the Start Menu. Upgrading from 1.0 is verified. Note that this release is not code-signed.
 
-同一 Release 附有 `SHA256SUMS.txt`。在下载目录打开 PowerShell，运行以下命令，将结果与校验文件中 **MSI 文件名对应的那一行** 比对：
+Each release includes `SHA256SUMS.txt`. Open PowerShell in your download folder and run the following command to compare the hash against the corresponding MSI entry:
 
 ```powershell
 Get-FileHash .\MeteorCraft-1.1-windows-x64.msi -Algorithm SHA256
 ```
 
-## 核心功能
+## Key Features
 
-1. **素材与工程管理**。支持已显影的 8 位和 16 位 RGB TIFF，底图照片与流星照片分别导入。原片移动后可重新关联；工程快照和支持恢复的任务检查点便于中断后继续。
-2. **星空全景拼接**。支持局部接片和 360° 全景，可采用推荐投影或手动切换，调整构图与旋转。自动选缝和分区多频段融合用于减轻接缝。全景可独立导出为 TIFF、PNG 或 JPEG，大图支持 16 位 LZW BigTIFF。
-3. **流星定位与合成**。结合星表和星点解算定位流星照片。可逐条审核亮轨迹候选、批量保留或排除，用手工多边形补选漏检轨迹，并调整外扩与羽化。AI 天空遮罩用于处理前景遮挡，支持 DirectML GPU 加速与 CPU 自动回退。
-4. **高清细节检视**。滚轮缩放时先显示当前预览，停稳后从原片补绘可见区域；在全景底图上按住鼠标，可查看成片原生比例 50% 的局部细节。支持的画布中，`F` 展开或收起，`0` 适应窗口，`1` 切到 100%；检查流星原图时按住 `Space` 可暂时隐藏标记。
-5. **无损分层导出**。可一次导出保留透明缺口的全景底图、透明背景的流星合并层，以及同画布的完整合成图。16 位 TIFF 便于后续调色和分层编辑，独立底图可按需勾选。
+1. **Asset & Project Management**: Supports developed 8-bit and 16-bit RGB TIFF files, imported separately as panorama base frames or meteor frames. Relink moved source files anytime; project snapshots and recoverable task checkpoints let you resume after interruptions.
+2. **Nightscape Panorama Stitching**: Supports both partial panoramas and 360° panoramas with automatic projection recommendations or manual overrides, plus composition and rotation adjustments. Automatic seam finding and partitioned multiband blending help minimize visible seams. Export standalone panoramas as TIFF, PNG, or JPEG (16-bit LZW BigTIFF for large outputs).
+3. **Meteor Alignment & Compositing**: Uses star catalogs and plate-solving to map meteor frames accurately onto the sky. Review bright-trail candidates individually, keep or reject in bulk, draw manual polygons for missed trails, and fine-tune expansion and feathering. AI sky masking handles foreground obstructions with DirectML GPU acceleration and automatic CPU fallback.
+4. **High-Resolution Detail Inspection**: Smoothly displays the current preview while zooming with the mouse wheel, then renders full-resolution patches directly from original files once settled. Hold on the panorama canvas to inspect native 50% detail. Canvas shortcuts include `F` (expand/collapse), `0` (fit to window), `1` (100% pixels), and holding `Space` on meteor source frames to temporarily hide overlays.
+5. **Lossless Layered Export**: Export the panorama base (preserving transparent gaps), a combined transparent meteor layer, and the full composite on a matching canvas in a single pass. 16-bit TIFF output is ready for further color grading and layered editing.
 
-## 软件特点与五步工作流
+## Highlights & 5-Step Workflow
 
-工程记录素材路径、构图和审核决定。保存后可继续编辑；未被照片覆盖的区域保留透明。只需全景的用户可在第 2 步直接导出。
+Projects store asset paths, composition settings, and review decisions so you can save and resume editing anytime; uncovered areas remain transparent. If you only need a stitched panorama, you can export directly at Step 2.
 
-| 步骤 | 操作 |
+| Step | Action |
 | --- | --- |
-| 1. 导入 | 新建工程，分别导入底图 TIFF 与流星 TIFF。 |
-| 2. 拼接 | 选择局部接片或 360° 全景，生成预览，检查星点与接缝，调整构图并采用底图。 |
-| 3. 定位 | 在流星处理页对齐星点并检测亮轨迹候选。 |
-| 4. 审核 | 保留、排除或补选轨迹，查看整组合成预览，放大核对落点与遮挡。 |
-| 5. 导出 | 选择位深、尺寸、目录和所需图层，再执行导出。 |
+| 1. Import | Create a project and import base TIFFs and meteor TIFFs separately. |
+| 2. Stitch | Choose partial or 360° panorama, generate a preview, inspect stars and seams, adjust framing, and adopt the base. |
+| 3. Align | Solve star alignment and detect bright-trail candidates on the Meteors page. |
+| 4. Review | Keep, reject, or manually add trails, inspect the group composite preview, and zoom in to verify placement and masking. |
+| 5. Export | Choose bit depth, resolution, output folder, and desired layers, then export. |
 
-## 开发者源码运行与打包
+## Running from Source & Packaging
 
-在 Windows x64 上准备 Python 3.10，在仓库根目录执行：
+Prepare 64-bit Python 3.10 on Windows x64, then run the following from the repository root:
 
 ```powershell
 py -3.10-64 -m venv .venv
@@ -43,10 +47,10 @@ py -3.10-64 -m venv .venv
 .\.venv\Scripts\python.exe launch.py
 ```
 
-`--check` 核对解释器、Qt 和后端入口。源码版使用的星表与模型另行准备：首次联网执行 `.\.venv\Scripts\python.exe scripts/prepare_resources.py` 即可按清单下载并校验。拼接还需准备 Hugin 2026 与 Enblend，工具路径及冻结依赖见[资源与来源清单](docs/development/第三方来源与资源清单.md)和 [Windows 构建说明](packaging/windows/README.md)。
+`--check` verifies the Python interpreter, Qt bindings, and backend entry points. Star catalogs and models for source runs are prepared separately: run `.\.venv\Scripts\python.exe scripts/prepare_resources.py` once with internet access to download and verify them against the manifest. Stitching also requires Hugin 2026 and Enblend—see the [Resources & Sources Manifest](docs/development/第三方来源与资源清单.md) and [Windows Build Guide](packaging/windows/README.md) for tool paths and frozen dependencies.
 
-制作 MSI 时，使用项目指定的 64 位 CPython 3.10.20 环境，通过 `packaging/windows/freeze.py` 冻结输入，再运行冻结目录内的 `recipe/make_msi.py` 构建安装包。
+To build the MSI installer, use the designated 64-bit CPython 3.10.20 environment to freeze inputs with `packaging/windows/freeze.py`, then run `recipe/make_msi.py` inside the frozen output directory.
 
-## 第三方开源项目与致谢
+## Third-Party Projects & Acknowledgments
 
-感谢 Hugin、Enblend、Qt、PyQt、OpenCV、天空分割与星表项目的作者和维护者。项目与许可摘要见[第三方声明](THIRD_PARTY_NOTICES.md)，组件版本、数据来源和资源校验值见[详细清单](docs/development/第三方来源与资源清单.md)。
+Thanks to the authors and maintainers of Hugin, Enblend, Qt, PyQt, OpenCV, sky segmentation, and star catalog projects. See [Third-Party Notices](THIRD_PARTY_NOTICES.md) for a license summary, and the [Detailed Manifest](docs/development/第三方来源与资源清单.md) for component versions, data sources, and resource checksums.
