@@ -1,0 +1,193 @@
+"""Native A/B delivery on synthetic TIFFs, with no edits to user photographs."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import time
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--backend-root", type=Path, required=True)
+parser.add_argument("--cache-root", type=Path, required=True)
+args = parser.parse_args()
+args.cache_root.mkdir(parents=True, exist_ok=True)
+os.environ["METEOR_CONFIG_HOME"] = str(args.cache_root / "config")
+os.environ["METEOR_CACHE_ROOT"] = str(args.cache_root / "runtime-cache")
+os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+
+import cv2
+import numpy as np
+import tifffile
+from PIL import ImageCms
+from PyQt5 import QtCore, QtWidgets
+from meteorcraft_ui.app import ProjectController
+from meteorcraft_ui.application.session import ProjectSession
+from meteorcraft_ui.qt_runtime import prepare_qt
+from meteorcraft_ui.ui.theme import apply_theme
+from meteorcraft_ui.ui.window import MainWindow
+from external_reference_fixture import bind_external_reference
+
+prepare_qt()
+app = QtWidgets.QApplication([])
+apply_theme(app)
+session = ProjectSession(args.backend_root)
+folder = args.cache_root / ("native-" + str(time.time_ns()))
+folder.mkdir()
+photo = folder / "trails.tif"
+pixels = np.full((384, 512, 3), 2400, np.uint16)
+cv2.line(pixels, (70, 90), (270, 140), (60000, 60000, 60000), 1)
+cv2.line(pixels, (210, 250), (430, 175), (50000, 50000, 50000), 1)
+icc = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+tifffile.imwrite(photo, pixels, photometric="rgb", iccprofile=icc)
+original_hash = hashlib.sha256(photo.read_bytes()).hexdigest()
+session.create("export-check", folder)
+scan = session.scan_materials([photo])
+session.apply_material_import(scan, "base", session.material_token)
+session.apply_material_import(scan, "meteor", session.material_token)
+session.set_material_role("trails", "sky")
+session.save()
+project_path = session.path
+session.close()
+from meteor_align.astrometry import model_class
+from meteor_align.project import signature
+Model = model_class()
+from meteoralign.camera_calibration import CameraCalibrationProfile
+from meteoralign.frame_astrometry import FramePose
+profile = CameraCalibrationProfile(512, 384, "rectilinear", 255.5, 191.5, 576., 576.,
+    residual_tps_affine_x=np.zeros(3), residual_tps_affine_y=np.zeros(3))
+model = Model(512, 384,
+    FramePose(icrs_to_camera=np.array([[0,1,0],[0,0,1],[1,0,0]], float)), profile)
+payload = json.loads(project_path.read_text(encoding="utf-8"))
+manual = [[[80., 80.], [140., 80.], [140., 125.], [80., 125.]]]
+source = payload["sources"][0]
+source.update(astrometry={"image_signature": signature(photo), "payload": model.to_json_payload()},
+              polygons=manual, expansion_px=3, feather_px=4, user_note="preserve manual geometry")
+project_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+output = folder / "delivery"
+output.mkdir()
+sentinel = output / "existing.tif"
+sentinel.write_bytes(b"existing user result must remain")
+window = MainWindow()
+controller = ProjectController(session, window)
+results = []
+apply = session.apply_processing_result
+
+
+def capture(request, result):
+    result = apply(request, result)
+    results.append(result)
+    print(request["kind"], result.get("state"), result.get("message", ""), flush=True)
+    if result.get("state") == "completed" and result.get("changed"):
+        session.save()
+    return result
+
+
+session.apply_processing_result = capture
+
+
+def idle(seconds=180):
+    deadline = time.monotonic() + seconds
+    loop, timer = QtCore.QEventLoop(), QtCore.QTimer()
+    quiet = [None]
+    def poll():
+        running = (controller.busy or controller.meteors.running
+                   or controller.meteors.pending is not None or controller.exports.pending)
+        now = time.monotonic()
+        quiet[0] = None if running else (quiet[0] or now)
+        if (quiet[0] and now - quiet[0] >= .1) or now >= deadline:
+            loop.quit()
+    timer.timeout.connect(poll)
+    timer.start(15)
+    loop.exec_()
+    timer.stop()
+    assert not controller.busy and not controller.exports.pending and not controller.meteors.pending, "task did not settle"
+
+
+def run(kind, settings=None):
+    assert controller.processing.start(kind, purpose="meteor" if kind.startswith("meteor_") else "base", settings=settings)
+    idle()
+    result = next(r for r in reversed(results) if r.get("kind") == kind)
+    assert result["state"] == "completed", {key: value for key, value in result.items() if key != "pixels"}
+    return result
+
+
+def validate_files(directory, count):
+    paths = sorted(Path(directory).glob("*.tif"))
+    assert len(paths) == count, paths
+    sizes = []
+    for path in paths:
+        with tifffile.TiffFile(path) as tif:
+            page = tif.pages[0]
+            assert page.dtype == np.uint16
+            assert int(page.tags["ResolutionUnit"].value) == 2
+            for tag in ("XResolution", "YResolution"):
+                numerator, denominator = page.tags[tag].value
+                assert numerator / denominator == 300
+            assert page.shape[2] == 4 and tuple(int(v) for v in page.extrasamples) == (2,)
+            assert 34675 in page.tags
+            sizes.append(page.shape[:2])
+            data = page.asarray()
+            assert np.any(data[:, :, 3] == 0) and np.any(data[:, :, 3] > 0)
+    assert len(set(sizes)) == 1
+    assert all(a >= b for a, b in zip(sorted(sizes[0], reverse=True), (512, 384)))
+    return paths
+
+
+def click_export():
+    before = sum(r.get("kind") == "export_run" for r in results)
+    assert window._export.action.isEnabled(), session.export_status
+    window._export.action.click()
+    idle()
+    exports = [r for r in results if r.get("kind") == "export_run"]
+    assert len(exports) == before + 1 and exports[-1]["state"] == "completed", exports
+
+
+try:
+    window.show()
+    assert controller.open_project(project_path)
+    idle()
+    bind_external_reference(session, folder, model, icc)
+    run("meteor_detect")
+    candidates = session.project["meteorcraft_ui"]["meteor_review"]["frames"]["trails"]["candidates"]
+    assert candidates
+    session.set_meteor_candidate_decisions("", "rejected")
+    session.set_meteor_candidate_decision("trails", candidates[0]["id"], "accepted")
+    session.set_meteor_selection_parameters("trails", {"expansion_px": 20, "feather_px": 12})
+    run("meteor_adopt")
+    controller.exports.settings({"output_directory": str(output)})
+    window.open_export("B")
+    idle()
+    assert session.export_status["can_export"], session.export_status
+    for view in ("base", "meteors", "composite", "range"):
+        window._export.set_view(view)
+        idle()
+        record = next(r for r in reversed(results) if r.get("kind") == "export_preview")
+        assert record["state"] == "completed", {k: v for k, v in record.items() if k != "pixels"}
+    click_export()
+    delivery_b = session.export_status["delivery"]
+    path_b = delivery_b.get("delivery_directory") or delivery_b["directory"]
+    validate_files(path_b, 3)
+    assert sentinel.read_bytes() == b"existing user result must remain"
+    assert hashlib.sha256(photo.read_bytes()).hexdigest() == original_hash
+    assert session.project["sources"][0]["polygons"] == manual
+    window.grab().save(str(args.cache_root / "native-export-b.png"))
+    assert controller.save()
+    window._navigate("settings")
+    controller.exports.reset()
+    session.close()
+    session.open(project_path)
+    assert session.project["sources"][0]["polygons"] == manual
+    assert len(list(Path(path_b).glob("*.tif"))) == 3
+    print("PASS: native external-base delivery, real TIFF format/alpha/size, original and manual regions preserved", flush=True)
+    print("fixture=" + str(project_path), flush=True)
+finally:
+    controller.processing.cancel()
+    idle()
+    window._navigate("settings")
+    controller.exports.reset()
+    session.close()
+    for widget in app.topLevelWidgets():
+        if isinstance(widget, QtWidgets.QDialog):
+            widget.reject()
+    window.allow_close = True
+    window.close()

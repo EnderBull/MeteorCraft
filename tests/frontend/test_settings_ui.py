@@ -1,0 +1,155 @@
+"""Verify setting tabs, project isolation, and use of confirmed cleanup plans."""
+
+import os
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock, patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PyQt5.QtCore import QCoreApplication, QEvent, QObject
+from PyQt5.QtTest import QSignalSpy, QTest
+from PyQt5.QtWidgets import QApplication, QDialog, QLabel, QPushButton
+
+from meteorcraft_ui.qt_runtime import prepare_qt
+from meteorcraft_ui.settings import SettingsController
+from meteorcraft_ui.ui.theme import apply_theme
+from meteorcraft_ui.ui.window import MainWindow
+
+
+SETTINGS = {
+    "performance_mode": "auto", "max_workers": 4, "effective_workers": 2,
+    "cache_mb": 4769, "logs_mb": 200, "cache_dir": "F:/MeteorCraft/.cache/backend",
+    "logs_dir": "F:/MeteorCraft/.cache/backend-logs",
+}
+
+
+class SettingsUiTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        prepare_qt()
+        cls.app = QApplication.instance() or QApplication([])
+        apply_theme(cls.app)
+
+    def setUp(self):
+        self.window = MainWindow()
+        self.window.show_project("设置", "settings-ui-test.json", False)
+        self.window.show()
+        self.page = self.window._settings
+        self.app.processEvents()
+
+    def tearDown(self):
+        self.window.allow_close = True
+        self.window.close()
+        self.window.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        self.app.processEvents()
+
+    def test_sections_and_dirty_patch_do_not_request_project_save(self):
+        opened = QSignalSpy(self.window.settings_requested)
+        saved = QSignalSpy(self.window.save_requested)
+        preferences = QSignalSpy(self.page.save_requested)
+        gear = self.window._nav_buttons["settings"]
+        self.assertFalse(self.window._workspace_header.isAncestorOf(gear))
+        self.assertTrue(self.window._sidebar.isAncestorOf(gear))
+        self.assertFalse(gear.icon().isNull())
+        self.assertEqual(gear.text(), "设置与帮助")
+        self.window._nav_buttons["settings"].click()
+        self.assertEqual(len(opened), 1)
+        self.assertEqual([button.text() for button in self.page.sections.values()],
+                         ["外观", "性能", "缓存存储", "关于与帮助"])
+        self.page.set_settings(SETTINGS)
+        self.assertEqual(self.page.storage["cache"].limit.value(), 4769)
+        self.page.sections["performance"].click()
+        self.assertFalse(self.page.workers.isVisible())
+        self.page.modes["custom"].click()
+        self.page.workers.setValue(2)
+        self.assertTrue(self.page.workers.isVisible())
+        self.page.sections["storage"].click()
+        self.page.storage["logs"].limit.setValue(160)
+        self.window._nav_buttons["materials"].click()
+        self.window._nav_buttons["settings"].click()
+        self.page.set_settings(SETTINGS, preserve_draft=True)
+        self.page.save_button.click()
+        self.assertEqual(list(preferences), [[{"performance_mode": "custom", "max_workers": 2, "logs_mb": 160}]])
+        self.assertEqual(len(saved), 0)
+
+    def test_export_logs_replaces_feedback_and_saves_only_when_requested(self):
+        owner = QObject()
+        owner.window = self.window
+        backend = Mock()
+        backend.diagnostic_log.return_value = "MeteorCraft\n后台报错：示例"
+        self.window._navigate("settings")
+        self.page.select_section("about")
+        controller = SettingsController(owner, backend)
+        self.assertTrue(self.page.export_logs_button.isVisible())
+        buttons = [item.text() for item in self.page.findChildren(QPushButton)]
+        self.assertIn("导出日志", buttons)
+        self.assertFalse(any("反馈" in item or "任务日志" in item for item in buttons))
+        self.assertFalse(any(item.text() in ("温度策略", "电池策略")
+                             for item in self.page.findChildren(QLabel)))
+        with TemporaryDirectory() as folder, patch("meteorcraft_ui.settings.QtWidgets.QFileDialog.getSaveFileName") as dialog:
+            dialog.return_value = ("", "")
+            self.page.export_logs_button.click()
+            backend.diagnostic_log.assert_not_called()
+            destination = Path(folder) / "测试"
+            dialog.return_value = (str(destination), "")
+            self.page.export_logs_button.click()
+            backend.diagnostic_log.assert_called_once_with(destination.with_suffix(".log"))
+            self.assertEqual(destination.with_suffix(".log").read_text(encoding="utf-8"),
+                             backend.diagnostic_log.return_value)
+        self.assertIn("日志已导出", self.page.feedback.text())
+        self.assertFalse(self.window.tasks_visible)
+        self.assertIsNotNone(controller)
+
+    def test_busy_blocks_writes_and_cleanup_at_720(self):
+        self.window.resize(720, 550)
+        self.window._nav_buttons["settings"].click()
+        self.page.set_settings(SETTINGS)
+        self.page.sections["storage"].click()
+        card = self.page.storage["cache"]
+        self.window.set_processing_state(True)
+        self.assertFalse(card.limit.isEnabled())
+        self.assertFalse(card.clean.isEnabled())
+        self.assertFalse(card.calculate.isEnabled())
+        self.assertTrue(card.directory.isReadOnly())
+        self.window.set_processing_state(False)
+        self.assertTrue(card.calculate.isEnabled())
+        self.assertTrue(card.clean.isEnabled())
+        self.assertEqual(self.window.width(), 720)
+        self.assertFalse(self.window._inspector.isVisible())
+
+    def test_cleanup_confirmation_keeps_original_verified_plan(self):
+        owner = QObject()
+        owner.busy = False
+        owner.window = self.window
+        owner.meteors = Mock()
+        owner.exports = Mock()
+        backend = Mock()
+        token = (14, 13, 12, 11, 10)
+        plan = {"kind": "cache", "path": "F:/cache", "bytes": 14,
+                "items": [{"path": "F:/cache/test.npz", "bytes": 14, "_identity": token}]}
+        backend.plan_cleanup.return_value = plan
+        backend.apply_cleanup.return_value = {"kind": "cache", "removed_count": 1, "removed_bytes": 14}
+        controller = SettingsController(owner, backend)
+
+        def wait():
+            for _ in range(100):
+                if not controller.running:
+                    return
+                QTest.qWait(5)
+            self.fail("设置工作线程未退出")
+
+        with patch("meteorcraft_ui.settings.CleanupDialog") as dialog:
+            dialog.return_value.exec_.return_value = QDialog.Rejected
+            controller.cleanup("cache")
+            self.assertTrue(owner.busy)
+            wait()
+            backend.apply_cleanup.assert_not_called()
+            dialog.return_value.exec_.return_value = QDialog.Accepted
+            controller.cleanup("cache")
+            wait()
+        backend.apply_cleanup.assert_called_once()
+        self.assertIs(backend.apply_cleanup.call_args.args[0], plan)
+        self.assertFalse(owner.busy)

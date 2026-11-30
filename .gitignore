@@ -1,0 +1,57 @@
+# Regenerable task caches (project-wide limit: 5 GB)
+/.cache/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local dependencies and build outputs
+.venv/
+venv/
+node_modules/
+/build/
+/dist/
+*.egg-info/
+
+# Temporary files and machine-local credentials
+*.tmp
+*.temp
+*.log
+*~
+.DS_Store
+Thumbs.db
+Desktop.ini
+.env
+.env.*
+/.codex/
+/AGENTS.md
+/Agent执行约束.md
+/UI改版建议.md
+/UI设计偏好.md
+/项目开发总档.md
+
+# Internal design, migration and acceptance records
+/docs/design/
+/docs/history/
+/docs/validation/
+/docs/人工验收与反馈.md
+/docs/全景对齐算法改进方案.md
+/docs/development/*.md
+!/docs/development/第三方来源与资源清单.md
+
+# Machine-specific frontend configuration and persistent local settings
+/meteorcraft.local.json
+/.local/
+
+# Consolidated runtime resources and local legacy distributions
+*.onnx
+*.dat
+*.npz
+/meteor_align/reviewed_scene_dependencies.json
+/OLD/release/
+/OLD/design/**/*.jpg
+/OLD/design/**/*.png
+/OLD/design/**/local-sphere-texture.js
+/OLD/design/**/checks*.json
+/OLD/design/**/*checks.json

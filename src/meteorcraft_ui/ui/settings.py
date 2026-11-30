@@ -1,0 +1,413 @@
+"""Application preferences, local help, and confirmed storage maintenance."""
+
+from PyQt5.QtCore import QSize, Qt, pyqtSignal
+from PyQt5.QtGui import QIcon
+from PyQt5.QtWidgets import (
+    QButtonGroup, QCheckBox, QComboBox, QDialog, QFormLayout, QHBoxLayout, QLineEdit, QPlainTextEdit,
+    QPushButton, QSizePolicy, QSpinBox, QStackedWidget, QVBoxLayout, QWidget,
+)
+
+from .. import __version__
+from .materials import detail_group
+from .theme import TOKENS
+from .widgets import frame, glyph_pixmap, label, scroll_area
+
+
+SECTIONS = {
+    "appearance": "外观", "performance": "性能", "storage": "缓存存储", "about": "关于与帮助",
+}
+MODES = {"auto": "自动（推荐）", "eco": "省资源", "custom": "自定义"}
+SECTION_ICONS = {"appearance": "appearance", "performance": "performance", "storage": "storage", "about": "info"}
+
+
+def _button(text, action=None, role=None):
+    button = QPushButton(text)
+    if role:
+        button.setProperty("role", role)
+    if action is not None:
+        button.clicked.connect(action)
+    return button
+
+
+def _segments(options, choose, icons=None):
+    bar = frame("panoramaMode")
+    row = QHBoxLayout(bar)
+    row.setContentsMargins(3, 2, 3, 2)
+    row.setSpacing(2)
+    group = QButtonGroup(bar)
+    buttons = {}
+    for key, text in options.items():
+        button = _button(text, lambda checked, value=key: choose(value), "panoramaMode")
+        button.setCheckable(True)
+        if icons:
+            button.setIcon(QIcon(glyph_pixmap(icons[key], 16)))
+            button.setIconSize(QSize(16, 16))
+        group.addButton(button)
+        row.addWidget(button)
+        buttons[key] = button
+    return bar, buttons
+
+
+def _card(title):
+    card = frame("panel")
+    box = QVBoxLayout(card)
+    box.setContentsMargins(16, 12, 16, 14)
+    box.setSpacing(9)
+    box.addWidget(label(title, "tileTitle"))
+    return card, box
+
+
+def _form():
+    form = QFormLayout()
+    form.setHorizontalSpacing(12)
+    form.setVerticalSpacing(8)
+    form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+    form.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+    return form
+
+
+def _spin(minimum, maximum, name, suffix=""):
+    field = QSpinBox()
+    field.setObjectName("settingsValue")
+    field.setRange(minimum, maximum)
+    field.setSuffix(suffix)
+    field.setKeyboardTracking(False)
+    field.setAccessibleName(name)
+    field.setFixedWidth(114)
+    return field
+
+
+def _field_label(text):
+    caption = label(text, "caption")
+    caption.setFixedWidth(120)
+    return caption
+
+
+def _placeholder(text):
+    button = _button("即将推出" if text == "后续开发" else text)
+    if text == "后续开发":
+        button.setProperty("role", "comingSoon")
+        button.setFixedHeight(TOKENS["badge_height"])
+        button.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+    button.setEnabled(False)
+    button.setToolTip("后续开发")
+    return button
+
+
+def _byte_text(size):
+    if size < 1024:
+        return f"{size:,} 字节"
+    scale, unit = (1024 ** 3, "GiB") if size >= 1024 ** 3 else (
+        (1024 ** 2, "MiB") if size >= 1024 ** 2 else (1024, "KiB")
+    )
+    return f"{size / scale:,.2f} {unit}（{size:,} 字节）"
+
+
+class CleanupDialog(QDialog):
+    def __init__(self, plan, parent):
+        super().__init__(parent)
+        self.setWindowTitle("确认清理")
+        self.setModal(True)
+        self.resize(760, 480)
+        self.setMinimumSize(520, 330)
+        box = QVBoxLayout(self)
+        items = plan["items"]
+        box.addWidget(label(f"将清理 {len(items)} 个文件 · {_byte_text(plan['bytes'])}", "tileTitle"))
+        box.addWidget(label(plan["path"], "caption", wrap=True))
+        files = QPlainTextEdit()
+        files.setAccessibleName("将要清理的文件")
+        files.setReadOnly(True)
+        files.setLineWrapMode(QPlainTextEdit.NoWrap)
+        files.setPlainText("\n".join(f"{item['bytes']:,} 字节    {item['path']}" for item in items))
+        box.addWidget(files, 1)
+        buttons = QHBoxLayout()
+        buttons.addStretch()
+        cancel = _button("取消", self.reject)
+        buttons.addWidget(cancel)
+        self.confirm = _button("确认清理", self.accept, "taskStop")
+        self.confirm.setAutoDefault(False)
+        self.confirm.setDefault(False)
+        buttons.addWidget(self.confirm)
+        box.addLayout(buttons)
+        cancel.setFocus(Qt.OtherFocusReason)
+
+
+class StorageCard(QWidget):
+    def __init__(self, title, kind, owner):
+        super().__init__()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        card, box = _card(title)
+        layout.addWidget(card)
+        form = _form()
+        box.addLayout(form)
+        directory_widget = QWidget()
+        directory_row = QHBoxLayout(directory_widget)
+        directory_row.setContentsMargins(0, 0, 0, 0)
+        directory_row.setSpacing(7)
+        self.directory = QLineEdit()
+        self.directory.setReadOnly(True)
+        self.directory.setAccessibleName(f"{title}目录")
+        self.directory.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        directory_row.addWidget(self.directory, 1)
+        location = _placeholder("选择位置")
+        location.setToolTip("当前版本使用固定目录，位置迁移后续开发。")
+        directory_row.addWidget(location)
+        form.addRow(_field_label("目录"), directory_widget)
+
+        self.limit = _spin(10, 4769, f"{title}容量上限", " MiB")
+        form.addRow(_field_label("容量上限"), self.limit)
+        action_row = QHBoxLayout()
+        action_row.setSpacing(7)
+        self.calculate = _button("计算占用", lambda: owner.usage_requested.emit(kind))
+        self.open = _button("打开目录", lambda: owner.directory_requested.emit(kind), "subtle")
+        self.clean = _button("清理…", lambda: owner.cleanup_requested.emit(kind), "taskStop")
+        for action in (self.calculate, self.open, self.clean):
+            action_row.addWidget(action)
+        action_row.addStretch()
+        form.addRow(_field_label("当前占用"), action_row)
+        self.usage = label(role="caption", wrap=True)
+        self.usage.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        box.addWidget(self.usage)
+        self.usage.hide()
+
+    def set_directory(self, directory):
+        self.directory.setText(directory)
+        self.directory.setCursorPosition(0)
+        self.directory.setToolTip(directory)
+
+    def set_usage(self, result):
+        text = f"已占用 {_byte_text(result['bytes'])}"
+        if "project_cache_bytes" in result:
+            text += f" · 全项目占用 {_byte_text(result['project_cache_bytes'])}"
+        if "filesystem_free_bytes" in result:
+            text += f" · 可用 {_byte_text(result['filesystem_free_bytes'])}"
+        self.usage.setText(text)
+        self.usage.show()
+
+    def set_access(self, loaded, busy):
+        self.limit.setEnabled(loaded and not busy)
+        self.calculate.setEnabled(loaded and not busy)
+        self.clean.setEnabled(loaded and not busy)
+        self.open.setEnabled(loaded)
+
+
+class SettingsPage(QWidget):
+    save_requested = pyqtSignal(dict)
+    usage_requested = pyqtSignal(str)
+    cleanup_requested = pyqtSignal(str)
+    directory_requested = pyqtSignal(str)
+    export_logs_requested = pyqtSignal()
+    notices_requested = pyqtSignal()
+
+    def __init__(self):
+        super().__init__()
+        self._saved = {}
+        self._worker_busy = False
+        self._project_busy = False
+        self._backend_busy = False
+        self._mode = "auto"
+        self._updating = False
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        content = QWidget()
+        content.setMaximumWidth(720)
+        outer.addWidget(content, 1)
+        outer.addStretch(0)
+        box = QVBoxLayout(content)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(8)
+        self.tabs, self.sections = _segments(SECTIONS, self.select_section, SECTION_ICONS)
+        self.tabs.setFixedHeight(TOKENS["toolbar_height"])
+        box.addWidget(self.tabs, 0, Qt.AlignLeft)
+        self.pages = QStackedWidget()
+        self.pages.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
+        self._screens = {
+            "appearance": self._appearance(), "performance": self._performance(),
+            "storage": self._storage(), "about": self._about(),
+        }
+        for screen in self._screens.values():
+            self.pages.addWidget(scroll_area(screen))
+        box.addWidget(self.pages, 1)
+
+        footer = QHBoxLayout()
+        self.feedback = label(role="caption", wrap=True)
+        self.feedback.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        footer.addWidget(self.feedback, 1)
+        self.save_button = _button("保存设置", self._save, "primary")
+        footer.addWidget(self.save_button)
+        box.addLayout(footer)
+        self.select_section("appearance")
+        self._refresh_access()
+
+    def _appearance(self):
+        screen = QWidget()
+        space = QVBoxLayout(screen)
+        space.setContentsMargins(0, 0, 0, 0)
+        card, box = _card("工作台外观")
+        form = _form()
+        theme = QComboBox()
+        theme.addItem("深色 · 中性灰")
+        theme.setEnabled(False)
+        theme.setAccessibleName("界面主题")
+        form.addRow(_field_label("主题"), theme)
+        form.addRow(_field_label("主题切换"), _placeholder("后续开发"))
+        form.addRow(_field_label("界面字体调整"), _placeholder("后续开发"))
+        box.addLayout(form)
+        space.addWidget(card)
+        space.addStretch()
+        return screen
+
+    def _performance(self):
+        screen = QWidget()
+        space = QVBoxLayout(screen)
+        space.setContentsMargins(0, 0, 0, 0)
+        card, box = _card("处理性能")
+        form = _form()
+        self.mode_bar, self.modes = _segments(MODES, self._set_mode)
+        form.addRow(_field_label("模式"), self.mode_bar)
+        self.worker_label = _field_label("最大并发数")
+        self.workers = _spin(1, 32, "最大并发数")
+        self.workers.valueChanged.connect(self._changed)
+        form.addRow(self.worker_label, self.workers)
+        self.effective = label("—", "numeric")
+        self.effective.setToolTip("当前已保存设置在现有资源下的并行上限")
+        form.addRow(_field_label("当前并行上限"), self.effective)
+        box.addLayout(form)
+        box.addWidget(label("影响底图准备、采样等支持并行的步骤，实际并发受可用资源限制。"
+                            "同时使用 Photoshop 时可选省资源。", "caption", wrap=True))
+        space.addWidget(card)
+        card, box = _card("设备与资源")
+        form = _form()
+        self.gpu_sky = QCheckBox("天空分割（DirectML）")
+        self.gpu_sky.setToolTip("使用本机 GPU 计算天空概率图；设备不可用时自动使用 CPU。")
+        self.gpu_sky.toggled.connect(self._changed)
+        form.addRow(_field_label("GPU 加速"), self.gpu_sky)
+        box.addLayout(form)
+        space.addWidget(card)
+        space.addStretch()
+        return screen
+
+    def _storage(self):
+        screen = QWidget()
+        space = QVBoxLayout(screen)
+        space.setContentsMargins(0, 0, 0, 0)
+        space.setSpacing(10)
+        self.storage = {
+            "cache": StorageCard("处理缓存", "cache", self),
+            "logs": StorageCard("软件日志", "logs", self),
+        }
+        for card in self.storage.values():
+            card.limit.valueChanged.connect(self._changed)
+            space.addWidget(card)
+        space.addWidget(label("项目缓存总上限 5 GB（含处理缓存、软件日志及其他可再生缓存）。", "caption", wrap=True))
+        space.addWidget(label("只清理确认清单中的受管缓存或日志。原片、项目依赖、校准、任务检查点和成品保留。", "caption", wrap=True))
+        space.addStretch()
+        return screen
+
+    def _about(self):
+        screen = QWidget()
+        space = QVBoxLayout(screen)
+        space.setContentsMargins(0, 0, 0, 0)
+        space.setSpacing(10)
+        card, box = _card("关于 MeteorCraft")
+        box.addWidget(label(f"版本 {__version__}"))
+        box.addWidget(label("星空全景拼接与流星合成", "caption"))
+        actions = QHBoxLayout()
+        self.notices_button = _button("第三方声明", self.notices_requested.emit)
+        actions.addWidget(self.notices_button)
+        self.export_logs_button = _button("导出日志", self.export_logs_requested.emit)
+        self.export_logs_button.setToolTip("保存近期软件报错和运行记录到本地，不会上传。")
+        actions.addWidget(self.export_logs_button)
+        actions.addStretch()
+        box.addLayout(actions)
+        space.addWidget(card)
+
+        card, box = _card("使用帮助")
+        for title, detail in (
+            ("准备素材与底图", "导入 8／16 位 RGB TIFF，确认底图或流星用途。底图照片可直接选择接片类型并检查构图。"),
+            ("流星处理与导出", "只需全景时可直接导出。合成流星时先采用底图，再检测、检查候选，最后检查范围与正式导出。"),
+            ("保存工程", "工程 JSON 与同名 _files 目录需一起保留。原片保留原位置。"),
+        ):
+            group, content = detail_group(title, expanded=False)
+            content.addWidget(label(detail, "caption", wrap=True))
+            box.addWidget(group)
+        space.addWidget(card)
+        space.addStretch()
+        return screen
+
+    def select_section(self, key):
+        self.sections[key].setChecked(True)
+        self.pages.setCurrentIndex(tuple(self._screens).index(key))
+        self.save_button.setVisible(key in ("performance", "storage"))
+
+    def _set_mode(self, mode):
+        self._mode = mode
+        self._refresh_access()
+
+    def values(self):
+        return {
+            "performance_mode": self._mode,
+            "max_workers": self.workers.value(),
+            "gpu_sky": self.gpu_sky.isChecked(),
+            "cache_mb": self.storage["cache"].limit.value(),
+            "logs_mb": self.storage["logs"].limit.value(),
+        }
+
+    def set_settings(self, record, preserve_draft=False):
+        record = {"gpu_sky": True, **record}
+        current = self.values()
+        draft = {key: current[key] for key, value in self._saved.items() if current[key] != value}
+        self._saved = {key: record[key] for key in current}
+        values = {**self._saved, **draft} if preserve_draft else self._saved
+        self._backend_busy = bool(record.get("busy"))
+        self._updating = True
+        self._mode = values["performance_mode"]
+        self.modes[self._mode].setChecked(True)
+        self.gpu_sky.setChecked(values["gpu_sky"])
+        self.workers.setValue(values["max_workers"])
+        self.effective.setText(str(record["effective_workers"]))
+        for kind, card in self.storage.items():
+            card.limit.setValue(values[f"{kind}_mb"])
+            card.set_directory(record[f"{kind}_dir"])
+        self._updating = False
+        self._refresh_access()
+
+    def set_usage(self, kind, record):
+        self.storage[kind].set_usage(record)
+
+    def set_worker_busy(self, busy):
+        self._worker_busy = bool(busy)
+        self._refresh_access()
+
+    def set_project_busy(self, busy):
+        self._project_busy = bool(busy)
+        self._refresh_access()
+
+    def set_backend_busy(self, busy):
+        self._backend_busy = bool(busy)
+        self._refresh_access()
+
+    def set_message(self, text):
+        self.feedback.setText(text)
+
+    def _changed(self):
+        if not self._updating:
+            self._refresh_access()
+
+    def _refresh_access(self):
+        loaded = bool(self._saved)
+        busy = self._worker_busy or self._project_busy or self._backend_busy
+        custom = self._mode == "custom"
+        self.gpu_sky.setEnabled(loaded and not busy)
+        self.mode_bar.setEnabled(loaded and not busy)
+        self.worker_label.setVisible(custom)
+        self.workers.setVisible(custom)
+        self.workers.setEnabled(loaded and not busy and custom)
+        for card in self.storage.values():
+            card.set_access(loaded, busy)
+            card.calculate.setEnabled(loaded and not self._worker_busy and not self._project_busy)
+        self.save_button.setEnabled(loaded and not busy and self.values() != self._saved)
+
+    def _save(self):
+        self.save_requested.emit({key: value for key, value in self.values().items() if value != self._saved.get(key)})

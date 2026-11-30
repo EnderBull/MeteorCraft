@@ -1,0 +1,752 @@
+"""The MeteorCraft home screen and project workspace."""
+
+from pathlib import Path
+from PyQt5.QtCore import QSettings, QSize, Qt, QTimer, pyqtSignal
+from PyQt5.QtGui import QColor, QFont, QIcon, QKeySequence
+from PyQt5.QtWidgets import (
+    QBoxLayout, QButtonGroup, QGraphicsDropShadowEffect, QHBoxLayout, QMainWindow, QMenu, QPushButton, QShortcut,
+    QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
+)
+
+from .. import diagnostics
+from .export import ExportPage
+from .frameless import NativeFrame, WindowControls
+from .theme import TOKENS
+from .materials import MaterialsPage
+from .meteors import MeteorPage
+from .preparation import PanoramaPreparation
+from .settings import SettingsPage
+from .tasks import TasksPage
+from .task_progress import TaskProgress
+from .widgets import (
+    BRAND_ASSET, HomeBackdrop, HomeTile, NavigationButton, ProjectTitle, brand_pixmap, frame, glyph_pixmap, label,
+)
+
+
+PAGES = {
+    "materials": "素材", "panorama": "全景底图", "meteors": "流星处理",
+    "export": "检查与导出", "settings": "设置与帮助",
+}
+
+
+class MainWindow(QMainWindow):
+    new_requested = pyqtSignal()
+    open_requested = pyqtSignal()
+    save_requested = pyqtSignal()
+    save_as_requested = pyqtSignal()
+    home_requested = pyqtSignal()
+    page_requested = pyqtSignal(str)
+    close_requested = pyqtSignal()
+    import_materials_requested = pyqtSignal(str)
+    material_enabled_requested = pyqtSignal(str, str, bool)
+    material_usage_requested = pyqtSignal(str, str)
+    material_preview_requested = pyqtSignal(str)
+    remove_materials_requested = pyqtSignal()
+    relink_material_requested = pyqtSignal()
+    cancel_import_requested = pyqtSignal()
+    classify_materials_requested = pyqtSignal(str)
+    review_classifications_requested = pyqtSignal(str)
+    material_role_requested = pyqtSignal(str, str)
+    cancel_processing_requested = pyqtSignal()
+    meteor_detect_requested = pyqtSignal()
+    meteor_adopt_requested = pyqtSignal()
+    meteor_decision_requested = pyqtSignal(str, str, str)
+    meteor_batch_decision_requested = pyqtSignal(str, str)
+    meteor_parameters_requested = pyqtSignal(str, dict)
+    meteor_preview_requested = pyqtSignal(str, str, str)
+    export_settings_requested = pyqtSignal(dict)
+    export_inspect_requested = pyqtSignal()
+    export_preview_requested = pyqtSignal(str)
+    export_run_requested = pyqtSignal()
+    export_choose_directory_requested = pyqtSignal()
+    export_open_directory_requested = pyqtSignal(str)
+    export_navigation_requested = pyqtSignal(str)
+    tasks_requested = pyqtSignal()
+    task_resume_requested = pyqtSignal(str)
+    task_directory_requested = pyqtSignal(str)
+    task_reason_requested = pyqtSignal(str)
+    recover_project_requested = pyqtSignal()
+    settings_requested = pyqtSignal()
+    settings_project_busy_changed = pyqtSignal(bool)
+
+    def __init__(self):
+        super().__init__()
+        self._frame = NativeFrame(self)
+        self.allow_close = False
+        self._current_page = "materials"
+        self._project_path = ""
+        self._project_name = ""
+        self._drawer_open = False
+        self._tasks_open = False
+        self._recovery_busy = False
+        self._recovery_available = False
+        self._active_task = None
+        self._task_kind = ''
+
+        self.setWindowTitle("MeteorCraft")
+        self.setWindowIcon(QIcon(str(BRAND_ASSET)))
+        self.setMinimumSize(720, 550)
+        self.resize(1280, 800)
+
+        root = QWidget()
+        root.setObjectName("root")
+        outer = QVBoxLayout(root)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        self._banner = self._build_banner()
+        self._banner.setParent(root)
+        self._screens = QStackedWidget()
+        outer.addWidget(self._screens, 1)
+        self.setCentralWidget(root)
+
+        self._home = self._build_home()
+        self._workspace = self._build_workspace()
+        self.progress_overlay = TaskProgress(self)
+        self._screens.addWidget(self._home)
+        self._screens.addWidget(self._workspace)
+
+        self._shortcuts = {
+            "new": QShortcut(QKeySequence(QKeySequence.New), self),
+            "open": QShortcut(QKeySequence(QKeySequence.Open), self),
+            "save": QShortcut(QKeySequence(QKeySequence.Save), self),
+            "discard_manual": QShortcut(QKeySequence(Qt.Key_Escape), self),
+        }
+        self._shortcuts["new"].activated.connect(self.new_requested.emit)
+        self._shortcuts["open"].activated.connect(self.open_requested.emit)
+        self._shortcuts["save"].activated.connect(self.save_requested.emit)
+        self._shortcuts["discard_manual"].activated.connect(self._meteors.discard_manual_draft)
+        self._loading = frame("panel")
+        self._loading.setParent(root)
+        loading_layout = QVBoxLayout(self._loading)
+        loading_layout.addStretch()
+        self._loading_message = label("正在读取项目…", "heading")
+        loading_layout.addWidget(self._loading_message, 0, Qt.AlignCenter)
+        loading_layout.addWidget(label("请稍候", "muted"), 0, Qt.AlignCenter)
+        loading_layout.addStretch()
+        self._loading.hide()
+        self._native_caption = self._frame.install()
+        self._home_bar.setVisible(self._native_caption)
+        self._workspace_controls.setVisible(self._native_caption)
+        self._geometry_settings = QSettings("MeteorCraft", "DesktopWindow") if self._native_caption else None
+        if self._native_caption:
+            from ..bootstrap import installed_runtime
+            if installed_runtime():
+                from meteor_align.storage import settings_home
+                self._geometry_settings = QSettings(str(settings_home() / "window.ini"), QSettings.IniFormat)
+        self._restore_placement = bool(self._geometry_settings)
+        self.show_home()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if getattr(self, "_restore_placement", False):
+            self._restore_placement = False
+            QTimer.singleShot(0, lambda: self._frame.restore(self._geometry_settings))
+
+    def nativeEvent(self, kind, message):
+        frame = getattr(self, "_frame", None)
+        result = frame.event(kind, message) if frame else None
+        return result if result is not None else super().nativeEvent(kind, message)
+
+    def set_loading(self, loading, message="正在读取项目…"):
+        self._loading_message.setText(message)
+        self._screens.setEnabled(not loading)
+        self._loading.setGeometry(self.centralWidget().rect())
+        self._loading.setVisible(loading)
+        if loading:
+            self._loading.raise_()
+            self._loading.repaint()
+
+    @property
+    def current_page(self) -> str:
+        return self._current_page
+
+    @property
+    def tasks_visible(self):
+        return self._tasks_open
+
+    @property
+    def settings_visible(self):
+        return self._screens.currentWidget() == self._workspace and self._current_page == "settings" and not self._tasks_open
+
+    def set_settings_busy(self, busy):
+        self._nav_buttons["settings"].setToolTip("正在处理本地设置" if busy else "设置与帮助")
+        self._settings.set_worker_busy(busy)
+
+    def show_tasks(self):
+        if not self._project_path or self._meteors.block_manual_draft():
+            return
+        if not self._tasks_open:
+            self._tasks_open = True
+            self._materials.set_active(False)
+            self._meteors.set_active(False)
+            self._export.set_active(False)
+            self._nav_buttons["settings"].setChecked(True)
+            self._stage_pages.setCurrentWidget(self._tasks)
+            self._update_responsive_layout()
+            self._tasks.back_button.setFocus(Qt.OtherFocusReason)
+        self.tasks_requested.emit()
+
+    def set_tasks(self, current, rows, busy=False, recovery_available=None):
+        self._active_task = current
+        if recovery_available is not None:
+            self._recovery_available = recovery_available
+        self._tasks.set_tasks(current, rows, busy, self._recovery_available)
+        self._tasks.set_recovery_state(self._recovery_available, self._recovery_busy)
+
+    def set_recovery_available(self, available):
+        self._recovery_available = available
+        self._tasks.set_recovery_state(available, self._recovery_busy)
+
+    def set_recovery_busy(self, busy):
+        self._recovery_busy = busy
+        self._tasks.set_recovery_state(self._recovery_available, busy)
+
+    def show_home(self):
+        self._tasks_open = False
+        self._meteors.set_active(False)
+        self._export.set_active(False)
+        self._materials.set_active(False)
+        if self._project_path:
+            self._project_path = ""
+            self.reset_materials()
+        self._banner.hide()
+        self._screens.setCurrentWidget(self._home)
+        self._home_bar.setGeometry(0, 0, self._home.width(), TOKENS["header_height"])
+        self._home.setFocus(Qt.OtherFocusReason)
+        self._shortcuts["new"].setEnabled(True)
+        self._shortcuts["open"].setEnabled(True)
+        self._shortcuts["save"].setEnabled(False)
+
+    def show_project(self, name: str, path: str, dirty: bool,
+                     page: str = "materials", source_count: int = 0):
+        if path != self._project_path:
+            self._project_path = path
+            self._tasks_open = False
+            self._drawer_open = False
+            self.reset_materials()
+        self._project_name = name
+        self._name.setText(name)
+        self._name.setToolTip(f"{name}\n{path}")
+        self._name.setAccessibleName(name)
+        self._set_material_count(source_count)
+        self.set_save_state(dirty)
+        self._banner.hide()
+        self._screens.setCurrentWidget(self._workspace)
+        self._shortcuts["new"].setEnabled(False)
+        self._shortcuts["open"].setEnabled(False)
+        self._shortcuts["save"].setEnabled(True)
+        if not self._tasks_open:
+            self._select_page(page if page in PAGES else "materials")
+
+    def reset_materials(self):
+        self._materials.reset()
+        self._meteors.reset()
+        self._export.reset()
+        self.set_tasks(None, [])
+        self._materials.inspector.set_meteor_base_valid(False)
+        self._set_task_state("", False, 0, 0, "", False)
+
+    def set_materials(self, project: dict):
+        """Apply the controller's read-only project snapshot."""
+        self._set_material_count(len(project.get("sources", [])))
+        project_dir = Path(self._project_path).parent if self._project_path else None
+        self._materials.set_project(project, project_dir)
+        self._meteors.set_project(project)
+        self._materials.inspector.set_meteor_base_valid(self._meteors.valid_base)
+
+    def set_meteor_context(self, status):
+        self._meteors.set_context(status)
+        self._materials.inspector.set_meteor_base_valid(self._meteors.valid_base)
+
+    def set_meteor_task_result(self, result: dict):
+        self._meteors.set_task_result(result)
+
+    def set_meteor_preview(self, image, record: dict):
+        self._meteors.set_preview(image, record)
+
+    def open_export(self, route):
+        if self._meteors.block_manual_draft():
+            return
+        self._export.request_route(route)
+        self._navigate("export")
+
+    def set_export_context(self, context: dict):
+        self._export.set_context(context)
+
+    def set_export_task_result(self, result: dict):
+        self._export.set_task_result(result)
+
+    def set_export_preview(self, image, result: dict):
+        self._export.set_preview(image, result)
+
+    def set_material_preview(self, source_id, image, error=""):
+        self._materials.set_preview(source_id, image, error)
+
+    def set_import_state(self, running: bool, done=0, total=0, message="", stopping=False):
+        self._set_task_state("import", running, done, total, message, stopping)
+
+    def set_processing_state(self, running: bool, done=0, total=0, message="", stopping=False):
+        self._set_task_state("processing", running, done, total, message, stopping)
+
+    def _set_task_state(self, kind, running, done, total, message, stopping):
+        if not running and kind and self._task_kind not in ("", kind):
+            return
+        self._task_kind = kind if running else ""
+        if running:
+            task = self._active_task or {}
+            if stopping and task:
+                done, total = task.get("done", done), task.get("total", total)
+            self._tasks.set_current({
+                **task, "state": "running", "stopping": stopping,
+                "name": task.get("name") or ("导入照片" if kind == "import" else ""),
+                "message": message or task.get("message", ""), "done": done, "total": total,
+            })
+        else:
+            self._active_task = None
+            self._tasks.set_current(None)
+        self._materials.set_busy(running)
+        self._meteors.set_busy(running, stopping, message, done, total)
+        self._export.set_busy(running)
+        self._settings.set_project_busy(running)
+        self.settings_project_busy_changed.emit(running)
+        self.progress_overlay.stop_button.setEnabled(running and not stopping)
+        default = "正在导入照片…" if kind == "import" else "正在处理…"
+        if running:
+            exporting = task.get("kind") in ("export_run", "stitch_export")
+            if exporting and total <= 0:
+                done, total = max(1, min(99, task.get("done", 0))), 100
+            self.progress_overlay.show_progress(message or default, done, total, show_percent=exporting)
+        elif not self.progress_overlay.progress_timeout.isActive():
+            self.progress_overlay.finish_progress(False)
+
+    def _import_meteors(self):
+        self.import_materials_requested.emit("meteor")
+
+    def _cancel_task(self):
+        if self._task_kind == "import":
+            self.cancel_import_requested.emit()
+        elif self._task_kind == "processing":
+            self.cancel_processing_requested.emit()
+
+    def set_save_state(self, dirty: bool, saved_at: str = ""):
+        text = "● 有未保存修改" if dirty else f"已保存 {saved_at}".strip()
+        self._save_state.setText(text)
+        self._save_state.setProperty("role", "dirty" if dirty else "caption")
+        self._save_state.style().unpolish(self._save_state)
+        self._save_state.style().polish(self._save_state)
+
+    def show_error(self, message: str):
+        if message:
+            diagnostics.record("界面报错", message)
+        self._banner_text.setText(message)
+        self._banner.setVisible(bool(message))
+        if message:
+            self._position_banner()
+            self._banner.raise_()
+
+    def _position_banner(self):
+        root = self.centralWidget()
+        width = min(360, root.width() - 40)
+        height = min(root.height() - 40, max(self._banner.minimumSizeHint().height(),
+                     self._banner.layout().heightForWidth(width)))
+        self._banner.setGeometry(root.width()-20-width, root.height()-20-height, width, height)
+
+    def closeEvent(self, event):
+        if self.allow_close:
+            if self._geometry_settings:
+                self._frame.save(self._geometry_settings)
+            event.accept()
+        else:
+            event.ignore()
+            self.close_requested.emit()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "_workspace"):
+            self._update_responsive_layout()
+        if hasattr(self, "_loading"):
+            self._loading.setGeometry(self.centralWidget().rect())
+            self._home_bar.setGeometry(0, 0, self.centralWidget().width(), TOKENS["header_height"])
+            if self._banner.isVisible():
+                self._position_banner()
+
+    def _build_banner(self):
+        container = frame("errorToast")
+        shadow = QGraphicsDropShadowEffect(container)
+        shadow.setBlurRadius(24)
+        shadow.setOffset(0, 6)
+        shadow.setColor(QColor(0, 0, 0, 96))
+        container.setGraphicsEffect(shadow)
+        row = QHBoxLayout(container)
+        row.setContentsMargins(10, 10, 10, 10)
+        stripe = QWidget()
+        stripe.setObjectName("errorStripe")
+        stripe.setFixedWidth(3)
+        row.addWidget(stripe)
+        self._banner_text = label(role="error", wrap=True)
+        self._banner_text.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        row.addWidget(self._banner_text, 1)
+        dismiss = QPushButton("关闭提示")
+        dismiss.setProperty("role", "subtle")
+        dismiss.clicked.connect(container.hide)
+        row.addWidget(dismiss, 0, Qt.AlignVCenter)
+        container.hide()
+        return container
+
+    def _build_home(self):
+        home = HomeBackdrop()
+        home.setFocusPolicy(Qt.ClickFocus)
+        layout = QVBoxLayout(home)
+        layout.setContentsMargins(24, 32, 24, 32)
+        layout.setSpacing(0)
+        layout.addStretch(1)
+
+        icon = label()
+        icon.setFixedSize(68, 68)
+        icon.setPixmap(brand_pixmap(68))
+        shadow = QGraphicsDropShadowEffect(icon)
+        shadow.setBlurRadius(24)
+        shadow.setOffset(0, 10)
+        shadow.setColor(QColor(0, 0, 0, 110))
+        icon.setGraphicsEffect(shadow)
+        layout.addWidget(icon, 0, Qt.AlignHCenter)
+        layout.addSpacing(14)
+        title = label("MeteorCraft", "display")
+        title_font = title.font()
+        title_font.setLetterSpacing(QFont.AbsoluteSpacing, 1.2)
+        title.setFont(title_font)
+        layout.addWidget(title, 0, Qt.AlignHCenter)
+        layout.addSpacing(6)
+        layout.addWidget(label("星空全景拼接与流星合成", "muted"), 0, Qt.AlignHCenter)
+        layout.addSpacing(31)
+
+        actions = QHBoxLayout()
+        actions.setSpacing(16)
+        actions.addStretch()
+        new = HomeTile("new", "新建项目", "创建空白工程，随后导入底图或流星照片")
+        new.clicked.connect(self.new_requested.emit)
+        actions.addWidget(new)
+        open_project = HomeTile("open", "打开项目", "读取 .json 工程文件，恢复上次工作进度")
+        open_project.clicked.connect(self.open_requested.emit)
+        actions.addWidget(open_project)
+        actions.addStretch()
+        layout.addLayout(actions)
+
+        layout.addSpacing(24)
+        layout.addWidget(label("支持 8／16 位 RGB TIFF · 原片只读", "homeFoot"), 0, Qt.AlignHCenter)
+        layout.addStretch(1)
+        self._home_bar = QWidget(home)
+        self._home_bar.setGeometry(0, 0, home.width(), TOKENS["header_height"])
+        bar = QHBoxLayout(self._home_bar)
+        bar.setContentsMargins(0, 0, 0, 0)
+        bar.addStretch()
+        controls = WindowControls(self)
+        bar.addWidget(controls)
+        self._frame.bars.append((self._home_bar, controls, None))
+        return home
+
+    def _build_workspace(self):
+        workspace = QWidget()
+        layout = QVBoxLayout(workspace)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        upper = QHBoxLayout()
+        upper.setSpacing(0)
+        self._sidebar = self._build_sidebar()
+        upper.addWidget(self._sidebar)
+        layout.addLayout(upper, 1)
+
+        content = QVBoxLayout()
+        content.setSpacing(0)
+        upper.addLayout(content, 1)
+        self._workspace_header = self._build_header()
+        content.addWidget(self._workspace_header)
+        self._page_title = label(role="heading")
+        self._page_title.setContentsMargins(20, 0, 20, 0)
+        self._page_title.setFixedHeight(48)
+        content.addWidget(self._page_title)
+        self._panorama = PanoramaPreparation(self)
+        self._export = ExportPage()
+        self._export.settings_requested.connect(self.export_settings_requested.emit)
+        self._export.inspect_requested.connect(self.export_inspect_requested.emit)
+        self._export.preview_requested.connect(self.export_preview_requested.emit)
+        self._export.run_requested.connect(self.export_run_requested.emit)
+        self._export.choose_directory_requested.connect(self.export_choose_directory_requested.emit)
+        self._export.open_directory_requested.connect(self.export_open_directory_requested.emit)
+        self._export.navigation_requested.connect(self.export_navigation_requested.emit)
+        self._export.expanded_requested.connect(self._update_responsive_layout)
+        self._export.issue_located.connect(self._show_export_issue)
+
+
+
+        body = QHBoxLayout()
+        body.setContentsMargins(20, 8, 20, 16)
+        body.setSpacing(16)
+        content.addLayout(body, 1)
+        self._stage_pages = QStackedWidget()
+        self._stage_pages.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
+        self._settings = SettingsPage()
+        self._materials = MaterialsPage()
+        self._materials.import_requested.connect(self.import_materials_requested.emit)
+        self._materials.enabled_requested.connect(self.material_enabled_requested.emit)
+        self._materials.inspector.usage_requested.connect(self.material_usage_requested.emit)
+        self._materials.inspector.role_requested.connect(self.material_role_requested.emit)
+        self._materials.inspector.classify_requested.connect(self.classify_materials_requested.emit)
+        self._materials.inspector.review_requested.connect(self.review_classifications_requested.emit)
+        self._materials.inspector.panorama_requested.connect(lambda: self._navigate("panorama"))
+        self._materials.inspector.meteor_requested.connect(lambda: self._navigate("meteors"))
+        self._materials.preview_requested.connect(self.material_preview_requested.emit)
+        self._materials.remove_requested.connect(self.remove_materials_requested.emit)
+        self._materials.relink_requested.connect(self.relink_material_requested.emit)
+        self._stage_pages.addWidget(self._settings)
+        self._stage_pages.addWidget(self._materials)
+        self._stage_pages.addWidget(self._panorama.stage)
+        self._meteors = MeteorPage(self)
+        self._meteors.detect_requested.connect(self.meteor_detect_requested.emit)
+        self._meteors.adopt_requested.connect(self.meteor_adopt_requested.emit)
+        self._meteors.decision_requested.connect(self.meteor_decision_requested.emit)
+        self._meteors.batch_requested.connect(self.meteor_batch_decision_requested.emit)
+        self._meteors.parameters_requested.connect(self.meteor_parameters_requested.emit)
+        self._meteors.preview_requested.connect(self.meteor_preview_requested.emit)
+        self._meteors.import_requested.connect(self._import_meteors)
+        self._meteors.navigate_requested.connect(self._navigate_from_meteors)
+        self._meteors.expand_requested.connect(self._update_responsive_layout)
+        self._meteors.cancel_requested.connect(self.cancel_processing_requested.emit)
+        self._stage_pages.addWidget(self._meteors)
+        self._stage_pages.addWidget(self._export)
+        self._tasks = TasksPage()
+        self._tasks.back_requested.connect(lambda: self._navigate("settings"))
+        self._tasks.stop_requested.connect(self._cancel_task)
+        self._tasks.resume_requested.connect(self.task_resume_requested.emit)
+        self._tasks.directory_requested.connect(self.task_directory_requested.emit)
+        self._tasks.reason_requested.connect(self.task_reason_requested.emit)
+        self._tasks.recover_project_requested.connect(self.recover_project_requested.emit)
+        self._stage_pages.addWidget(self._tasks)
+        body.addWidget(self._stage_pages, 1)
+        self._inspector = self._build_inspector()
+        body.addWidget(self._inspector)
+
+        return workspace
+
+    def _build_sidebar(self):
+        sidebar = frame("sidebar")
+        layout = QVBoxLayout(sidebar)
+        layout.setContentsMargins(10, 18, 10, 12)
+        layout.setSpacing(3)
+        brand = QHBoxLayout()
+        brand.setSpacing(10)
+        brand_icon = label()
+        brand_icon.setFixedSize(28, 28)
+        brand_icon.setPixmap(brand_pixmap(28))
+        brand.addSpacing(8)
+        brand.addWidget(brand_icon)
+        self._brand_text = label("MeteorCraft", "tileTitle")
+        brand.addWidget(self._brand_text)
+        brand.addStretch()
+        layout.addLayout(brand)
+        layout.addSpacing(20)
+
+        self._nav_buttons = {}
+        self._nav_group = QButtonGroup(sidebar)
+        def nav_button(key, title):
+            button = NavigationButton()
+            button.setProperty("role", "nav")
+            button.setText(title)
+            button.setAccessibleName(title)
+            button.setToolTip(title)
+            button.setIcon(QIcon(glyph_pixmap(key, 20)))
+            button.setIconSize(QSize(20, 20))
+            button.setFocusPolicy(Qt.StrongFocus)
+            button.setFixedHeight(TOKENS["toolbar_height"])
+            button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            layout.addWidget(button)
+            return button
+
+        for key, title in PAGES.items():
+            if key == "settings":
+                layout.addStretch()
+                self._home_button = nav_button("home", "返回首页")
+                self._home_button.clicked.connect(self.home_requested.emit)
+            button = nav_button(key, title)
+            button.setCheckable(True)
+            button.clicked.connect(lambda checked, key=key: self._navigate(key))
+            self._nav_group.addButton(button)
+            self._nav_buttons[key] = button
+
+        materials = self._nav_buttons["materials"]
+        badge_row = QHBoxLayout(materials)
+        badge_row.setContentsMargins(0, 0, 12, 0)
+        badge_row.addStretch()
+        self._material_count = label("0", "materialCount")
+        self._material_count.setFixedHeight(TOKENS["nav_badge_height"])
+        self._material_count.setAlignment(Qt.AlignCenter)
+        self._material_count.setAttribute(Qt.WA_TransparentForMouseEvents)
+        badge_row.addWidget(self._material_count)
+        self._summary = QPushButton(materials)
+        self._summary.setToolTip("查看工程素材")
+        self._summary.hide()
+        self._summary.clicked.connect(lambda: self._navigate("materials"))
+        self._set_material_count(0)
+        return sidebar
+
+    def _set_material_count(self, count):
+        self._summary.setText(f"素材 {count} 张")
+        self._material_count.setText(str(count))
+        self._nav_buttons["materials"].setToolTip(f"素材（{count} 张）")
+
+    def _build_header(self):
+        header = QWidget()
+        header.setFixedHeight(TOKENS["header_height"])
+        row = QHBoxLayout(header)
+        row.setContentsMargins(20, 0, 0, 0)
+        row.setSpacing(8)
+        title_row = QHBoxLayout()
+        title_row.setSpacing(10)
+        self._name = ProjectTitle()
+        title_row.addWidget(self._name)
+        self._save_state = label(role="caption")
+        self._save_state.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self._save_state.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
+        title_row.addWidget(self._save_state)
+        row.addLayout(title_row)
+        row.addSpacing(40)
+        row.addStretch(1)
+
+        self._drawer_button = QPushButton("上下文面板")
+        self._drawer_button.setCheckable(True)
+        self._drawer_button.toggled.connect(self._toggle_drawer)
+        row.addWidget(self._drawer_button)
+        save = QPushButton("保存项目")
+        save.setToolTip("保存项目（Ctrl+S）")
+        save.clicked.connect(self.save_requested.emit)
+        row.addWidget(save)
+        save.setProperty("headerSecondary", True)
+        self._header_actions = (save, self._drawer_button)
+        for button in self._header_actions:
+            button.setProperty("role", "headerAction")
+            button.setFixedHeight(TOKENS["control_md"])
+        self._workspace_controls = WindowControls(self)
+        row.addWidget(self._workspace_controls, 0, Qt.AlignTop)
+        self._frame.bars.append((header, self._workspace_controls, self._name))
+        return header
+
+    def _build_inspector(self):
+        inspector = frame("panel")
+        outer = QVBoxLayout(inspector)
+        outer.setContentsMargins(14, 14, 14, 14)
+        self._inspector_pages = QStackedWidget()
+        self._inspector_pages.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
+        for page in (self._materials.inspector, self._panorama.context,
+                     self._meteors.inspector, self._export.inspector):
+            self._inspector_pages.addWidget(page)
+        outer.addWidget(self._inspector_pages)
+        return inspector
+
+    def _navigate_from_meteors(self, key):
+        if key == "export":
+            self.open_export("B")
+        else:
+            self._navigate(key)
+
+    def _navigate(self, key):
+        if self._tasks_open or key != self._current_page:
+            if self._meteors.block_manual_draft():
+                self._nav_buttons[self._current_page].setChecked(True)
+                return
+            changed = key != self._current_page
+            self._select_page(key)
+            if changed:
+                self.page_requested.emit(key)
+
+    def _select_page(self, key):
+        entering_settings = key == "settings" and self._stage_pages.currentWidget() != self._settings
+        self._tasks_open = False
+        if key != self._current_page:
+            self._drawer_open = False
+        self._current_page = key
+        self._meteors.set_active(key == "meteors")
+        self._export.set_active(key == "export")
+        self._nav_buttons[key].setChecked(True)
+        self._page_title.setText(PAGES[key])
+        if key == "materials":
+            self._stage_pages.setCurrentWidget(self._materials)
+            self._inspector_pages.setCurrentWidget(self._materials.inspector)
+            self._materials.set_active(True)
+            self._update_responsive_layout()
+            return
+
+        self._materials.set_active(False)
+        if key == "panorama":
+            self._stage_pages.setCurrentWidget(self._panorama.stage)
+            self._inspector_pages.setCurrentWidget(self._panorama.context)
+            self._update_responsive_layout()
+            return
+
+        if key == "meteors":
+            self._stage_pages.setCurrentWidget(self._meteors)
+            self._inspector_pages.setCurrentWidget(self._meteors.inspector)
+            self._update_responsive_layout()
+            return
+
+        if key == "export":
+            self._stage_pages.setCurrentWidget(self._export)
+            self._inspector_pages.setCurrentWidget(self._export.inspector)
+            self._update_responsive_layout()
+            return
+
+        self._stage_pages.setCurrentWidget(self._settings)
+        self._update_responsive_layout()
+        if entering_settings:
+            self.settings_requested.emit()
+
+    def _show_export_issue(self):
+        if self._drawer_open:
+            self._drawer_button.setChecked(False)
+
+    def _toggle_drawer(self, visible):
+        self._drawer_open = visible
+        self._update_responsive_layout()
+
+    def _update_responsive_layout(self):
+        width = self.width()
+        compact = width < 940
+        sidebar_width = 64 if compact else (176 if width < 1200 else 224)
+        available = width - sidebar_width - 40
+        context_width = min(320, max(216, round(width * 0.21)))
+        drawer = width < 880 or available - 16 - context_width < 360
+        if not drawer:
+            self._drawer_open = False
+        expanded = not self._tasks_open and (
+            self._current_page == "meteors" and self._meteors.expanded
+            or self._current_page == "export" and self._export.expanded
+        )
+        self._sidebar.setVisible(not expanded)
+        self._workspace_header.setVisible(not expanded)
+        self._page_title.hide()
+        self._export.toolbar.setVisible(self._current_page == "export" and not expanded and not self._tasks_open)
+        self._sidebar.setFixedWidth(sidebar_width)
+        self._brand_text.setVisible(not compact)
+        for button in (*self._nav_buttons.values(), self._home_button):
+            button.setToolButtonStyle(Qt.ToolButtonIconOnly if compact else Qt.ToolButtonTextBesideIcon)
+        self._material_count.setVisible(not compact)
+        has_inspector = self._current_page in ("materials", "panorama", "meteors", "export")
+        self._drawer_button.setVisible(drawer and not self._tasks_open and has_inspector)
+        self._drawer_button.setChecked(self._drawer_open)
+        only_inspector = drawer and self._drawer_open and has_inspector and not self._tasks_open
+        self._inspector.setFixedWidth(available if only_inspector else context_width)
+        show_inspector = (not expanded and not self._tasks_open and has_inspector
+                          and (not drawer or self._drawer_open))
+        self._inspector.setVisible(show_inspector)
+        self._panorama.canvas_tools.setDirection(
+            QBoxLayout.TopToBottom if drawer and show_inspector else QBoxLayout.LeftToRight)
+        self._meteors.set_inspector_visible(show_inspector)
+        self._stage_pages.setVisible(expanded or not only_inspector)
+        header = self._workspace_header.layout()
+        header.setContentsMargins(8 if compact else 20, 0, 0 if self._workspace_controls.isVisibleTo(self._workspace_header) else 12, 0)
+        header.setSpacing(8)
+        for button in self._header_actions:
+            if button.property("compact") != compact:
+                button.setProperty("compact", compact)
+                button.style().unpolish(button)
+                button.style().polish(button)
+        header.activate()

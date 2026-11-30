@@ -1,0 +1,1 @@
+"""MeteorCraft Qt Widgets interface."""

@@ -1,0 +1,287 @@
+"""Formal, bounded-memory meteor pair export from the adopted panorama composition."""
+from collections import defaultdict
+from copy import deepcopy
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory, TemporaryFile
+from uuid import uuid4
+
+import imagecodecs
+import numpy as np
+import tifffile
+
+from . import desktop_stitch as stitch
+from . import target_sky
+from .display_color import tiff_color_options
+from .export_progress import portion, stage as report_stage
+from .formal_workspace import workspace
+from .panorama_encoding import _profile, lzw_tiff_bytes
+from .project import binding, signature
+from .stitch_meteor import base_identity, check, current_alignment, geometry
+from .stitch_meteor_layer import _resample, blend_signal, projected_box, projected_region, straight_layer
+
+
+@dataclass
+class PairPlan:
+    composition: bytes
+    native_size: tuple
+    chart: dict
+    paths: list
+    signatures: list
+    sources: list
+    sky: object = None
+
+
+def reviewed_plan(project, *, preview=False, base_only=False):
+    from .stitch_meteor import check_migrated_sources
+    if not (preview and base_only):
+        check_migrated_sources(project)
+    record = project.get("meteorcraft_ui", {}).get("selected_reference", {})
+    if record.get("flavor") != "desktop_stitch" or record["image"] != project.get("reference"):
+        raise ValueError("请先采用本工程生成的底图。")
+    chart, pto, dependencies = geometry(record)
+    identity = base_identity(record, chart, dependencies)
+    observed = [record["image_signature"], *dependencies]
+    if preview and base_only:
+        if signature(record["image"]) != observed[0]:
+            raise ValueError("已采用底图发生变化。")
+        return PairPlan(pto.read_bytes(), (), chart, [Path(s[0]) for s in dependencies[1:]], observed, [])
+    chosen = []
+    for row in project.get("sources", []):
+        if row.get("usage") not in ("meteor", "both") or not row.get("meteor_enabled", row.get("enabled", True)):
+            continue
+        model = row.get("stitch_alignment", {})
+        polygons = [item.get("outline", item["source"]) for item in model.get("candidates", [])
+                    if item.get("decision") == "accepted"]
+        if polygons:
+            pair = binding(row["path"], record["image"])
+            if not current_alignment(row, pair, identity):
+                raise ValueError(f"{row['id']} 的定位已变化，请重新对齐。")
+            observed.append(pair[1])
+            chosen.append((row["path"], model, polygons))
+    if not chosen:
+        raise ValueError("请先在流星原片上确认至少一个保留选区。")
+    if any(signature(s[0]) != s for s in observed):
+        raise ValueError("底图或素材已变化，请重新核对。")
+    composition = pto.read_bytes()
+    return PairPlan(composition, (), chart, [Path(s[0]) for s in dependencies[1:]], observed, chosen,
+                    target_sky.load_mask(project, formal=not preview))
+
+
+def plan_export(project, directory):
+    plan = reviewed_plan(project)
+    from .desktop_framing import unpack
+    _, local = unpack(plan.composition)
+    if local:
+        plan.native_size = tuple(local["native"])
+        return plan
+    with TemporaryDirectory(dir=directory, prefix=".meteorcraft-size-") as tmp:
+        folder = Path(tmp)
+        layout = stitch._export_layout(plan.composition, folder / "preview.pto", plan.chart["size"])
+        plan.native_size = stitch._native_size(stitch._Native(folder, lambda: False), layout)
+    return plan
+
+
+def scaled_sources(plan, size):
+    from .desktop_framing import resize_chart
+    if "raw_chart" in plan.chart:
+        for path, original, polygons in plan.sources:
+            model = deepcopy(original)
+            model["chart"] = resize_chart(plan.chart, size)
+            if "correction" in model:
+                model["correction"] = (np.asarray(model["correction"])*size[0]/plan.chart["size"][0]).tolist()
+            yield path, model, polygons
+        return
+    line, crop, *_ = stitch._composition_parts(plan.composition)
+    _, width, height, _ = stitch._panorama_fields(line)
+    # Reproduce the exact integer canvas and crop used by render_export.
+    canvas, origin = stitch._export_canvas(line, crop, size)
+    factor = canvas[0] / width
+    center = ((np.asarray(plan.chart["center"]) + [crop[0], crop[2]] + .5 -
+               np.array([width, height]) / 2) * factor + np.array(canvas) / 2 - .5 - origin)
+    basis_ratio = factor * plan.chart["size"][0] / size[0]
+    for path, original, polygons in plan.sources:
+        model = deepcopy(original)
+        model["chart"].update(size=list(size), center=center.tolist(), scale=plan.chart["scale"] * factor)
+        if "correction" in model:
+            factors = factor / basis_ratio ** np.array([0, 1, 1, 2, 2, 2])
+            model["correction"] = (np.asarray(model["correction"]) * factors[:, None]).tolist()
+        yield path, model, polygons
+
+
+def requirements(plan, options, include_base=False):
+    size = stitch.export_size(plan.native_size, options)
+    work, base = stitch.export_requirements(plan.composition, plan.native_size, {**options, "bits": 16})
+    signals = 0
+    for _, model, polygons in scaled_sources(plan, size):
+        for polygon in polygons:
+            low, high = projected_box(polygon, model, size)
+            signals += 16 * int(high[0]-low[0]) * int(high[1]-low[1])
+    return base + max(work, signals), (2 + int(include_base)) * lzw_tiff_bytes(size, options["bits"])
+
+
+def _signals(plan, size, storage, icc, adobe, block, progress, cancelled):
+    """Spool nonempty source contributions in review order, indexed by TIFF block."""
+    bh, bw = block
+    items = defaultdict(list)
+    transform = target_sky.coordinates(plan.composition, size)
+    has_signal = False
+    has_unclipped_sky = False
+    for index, (path, model, polygons) in enumerate(scaled_sources(plan, size)):
+        check(cancelled)
+        report_stage(progress, 100*index/len(plan.sources), f"投影流星选区 · {Path(path).name}")
+        boxes = []
+        for polygon in polygons:
+            box, clipped = projected_region(polygon, model, size)
+            if np.all(box[1] > box[0]):
+                boxes.append((polygon, box, clipped))
+        if not boxes:
+            continue
+        with tifffile.TiffFile(path) as tif:
+            source = tif.pages[0].asarray()
+            source_icc, _ = _profile(tif.pages[0])
+        for polygon, box, clipped in boxes:
+            visible = False
+            for area, alpha, flux in _resample(polygon, source, model, source_icc, icc, adobe, size, cancelled, box=box):
+                if not alpha.any():
+                    continue
+                visible = True
+                has_signal |= bool(np.any(flux > 0))
+                alpha, flux = target_sky.clip_signal(plan.sky, transform, area, alpha, flux)
+                if not alpha.any():
+                    continue
+                y, x = area
+                has_unclipped_sky |= not clipped
+                packed = np.dstack((alpha, flux)).astype(np.float32, copy=False)
+                entry = (y.start, x.start, packed.shape, storage.tell())
+                storage.write(packed.tobytes())
+                for by in range(y.start//bh, (y.stop-1)//bh+1):
+                    for bx in range(x.start//bw, (x.stop-1)//bw+1):
+                        items[by,bx].append(entry)
+            if not visible and not clipped:
+                raise ValueError("保留选区没有覆盖正式画布，请核对流星位置。")
+        del source
+    if has_unclipped_sky and not has_signal:
+        raise ValueError("选区内没有高于背景的轨迹信号，请检查选区。")
+    return items
+
+
+def _segments(tif, signals, storage, layer_only, block, adobe, progress, cancelled, bits=16, base_only=False):
+    page = tif.pages[0]
+    height, width, _ = page.shape
+    bh, bw = block
+    columns = (width+bw-1)//bw
+    blanks = {}
+    last = -1
+    title = "写出流星透明层" if layer_only else "写出流星合成图"
+    if base_only:
+        title = "写出全景底图"
+    for index, (offset, count) in enumerate(zip(page.dataoffsets, page.databytecounts)):
+        check(cancelled)
+        percent = index * 100 // len(page.dataoffsets)
+        if percent != last:
+            report_stage(progress, percent, f"{title} · {percent}%")
+            last = percent
+        by, bx = divmod(index, columns)
+        y, x = by*bh, bx*bw
+        shape = (bh if page.is_tiled else min(bh,height-y), bw, 4)
+        entries = signals.get((by,bx))
+        if layer_only and not entries:
+            if shape not in blanks:
+                blanks[shape] = imagecodecs.lzw_encode(np.zeros(shape,np.uint16 if bits == 16 else np.uint8))
+            yield blanks[shape]
+            continue
+        tif.filehandle.seek(offset)
+        encoded = tif.filehandle.read(count)
+        if bits == 16 and (not entries or base_only):
+            yield encoded
+            continue
+        segment, _, _ = page.decode(encoded, index)
+        base = segment[0]
+        if base_only or not entries:
+            yield imagecodecs.lzw_encode(((base.astype(np.uint32) + 128) // 257).astype(np.uint8))
+            continue
+        composite, layer = base.copy(), np.zeros_like(base)
+        for top, left, signal_shape, position in entries:
+            h, w, _ = signal_shape
+            storage.seek(position)
+            data = np.frombuffer(storage.read(h*w*16),np.float32).reshape(signal_shape)
+            t, b = max(top,y), min(top+h,y+base.shape[0])
+            l, r = max(left,x), min(left+w,x+base.shape[1])
+            area = np.s_[t-y:b-y,l-x:r-x]
+            signal = data[t-top:b-top,l-left:r-left]
+            blend_signal(base[area],composite[area],layer[area],signal[...,0],signal[...,1:],adobe)
+        if bits == 8:
+            base, composite = [((a.astype(np.uint32) + 128) // 257).astype(np.uint8) for a in (base, composite)]
+            layer = np.zeros_like(base)
+        if layer_only:
+            straight_layer(base,composite,layer)
+        yield imagecodecs.lzw_encode(layer if layer_only else composite)
+
+
+def write_pair(base_path, plan, options, work, stage, progress, cancelled, include_base=False):
+    size = stitch.export_size(plan.native_size, options)
+    with tifffile.TiffFile(base_path) as tif, TemporaryFile(dir=work) as storage:
+        page = tif.pages[0]
+        if (page.shape != (size[1],size[0],4) or page.dtype != np.uint16 or page.compression.name != "LZW"
+                or int(page.predictor) != 1 or tif.byteorder != "<" or int(page.planarconfig) != 1):
+            raise ValueError("正式底图的编码与流星双图不一致。")
+        profile, name = _profile(page)
+        tile = (page.tilelength,page.tilewidth) if page.is_tiled else None
+        block = tile or (page.rowsperstrip,size[0])
+        signals = _signals(plan, size, storage, profile, name=="Adobe RGB (1998)", block, portion(progress, 0, 20), cancelled)
+        files = ["流星透明层.tif", "流星合成图.tif"]
+        if include_base:
+            files.append("全景底图.tif")
+        bits = options.get("bits", 16)
+        for index, filename in enumerate(files):
+            start = 20 + 78 * index / len(files)
+            span = 78 / len(files)
+            writing = portion(progress, start, start + span*.75)
+            layer = filename == "流星透明层.tif"
+            iterator = _segments(tif, signals, storage, layer, block, name=="Adobe RGB (1998)", writing, cancelled, bits, filename == "全景底图.tif")
+            tifffile.imwrite(stage/filename,iterator,shape=page.shape,dtype=np.uint16 if bits == 16 else np.uint8,tile=tile,
+                             rowsperstrip=block[0],photometric="rgb",extrasamples="unassalpha",compression="lzw",
+                             bigtiff=True,resolution=(page.tags["XResolution"].value,
+                             page.tags["YResolution"].value),resolutionunit=page.resolutionunit,**tiff_color_options(page))
+            # Some writers consume exactly the expected segment count without
+            # advancing once more to run the generator's final validation.
+            next(iterator, None)
+            progress(f"读回核验 {filename}")
+            with tifffile.TiffFile(stage / filename) as result:
+                output = result.pages[0]
+                if (output.shape != page.shape or output.bitspersample != bits
+                        or tuple(map(int, output.extrasamples)) != (2,) or _profile(output)[0] != profile):
+                    raise ValueError(f"{filename} 导出规格核验失败。")
+                last = -1
+                for n, (decoded, _, _) in enumerate(output.segments(maxworkers=1, buffersize=8 * 1024 * 1024)):
+                    percent = int(start + span*(.75 + .25*n/len(output.dataoffsets)))
+                    if percent != last:
+                        report_stage(progress, percent, f"读回核验 {filename}")
+                        last = percent
+                    check(cancelled)
+                    if decoded is None:
+                        raise ValueError(f"{filename} 图像数据不完整。")
+
+
+def export_pair(plan, options, directory, work_parent, progress, cancelled, *, include_base=False, stage_only=False):
+    if options["format"] != "tiff" or options["bits"] not in (8, 16) or options["color"] != "source":
+        raise ValueError("正式流星双图需要原片色彩空间和 8/16 位 TIFF。")
+    directory = Path(directory)
+    destination = directory / ((".meteorcraft-ready-" if stage_only else "流星双图-") + uuid4().hex[:12])
+    work_bytes, output_bytes = requirements(plan, options, include_base)
+    def verify_inputs():
+        check(cancelled)
+        if any(signature(s[0]) != s for s in plan.signatures):
+            raise ValueError("底图或素材已变化，请重新核对。")
+    verify_inputs()
+    with workspace(destination, work_parent, work_bytes, output_bytes, directory_output=True) as (work, stage):
+        rendering = work / "panorama"
+        rendering.mkdir()
+        base = work / "base.tif"
+        stitch.render_export(plan.paths,plan.composition,plan.native_size,{**options, "bits": 16},rendering,base,portion(progress, 1, 68),cancelled)
+        verify_inputs()
+        write_pair(base, plan, options, work, stage, portion(progress, 68, 99), cancelled, include_base)
+        verify_inputs()
+        stage.rename(destination)
+    return destination

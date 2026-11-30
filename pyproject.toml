@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=67"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "meteorcraft"
+version = "1.1"
+description = "MeteorCraft 星空接片与流星对齐桌面工具"
+requires-python = ">=3.10,<3.11"
+dependencies = [
+  "numpy==2.2.6", "scipy==1.15.3", "opencv-python-headless==5.0.0.93",
+  "PyQt5==5.15.11", "Pillow==12.3.0", "tifffile==2025.5.10",
+  "imagecodecs==2025.3.30", "astropy==6.1.7", "sep==1.4.1",
+  "astroalign==2.6.2", "photutils==2.0.2", "tifftools==1.7.0",
+  "onnxruntime-directml==1.23.0; sys_platform == 'win32'"
+]
+
+[project.optional-dependencies]
+build = ["pyinstaller>=6,<7"]
+
+[tool.setuptools.packages.find]
+where = [".", "src"]
+include = ["meteor_align", "meteor_align.*", "meteorcraft_ui", "meteorcraft_ui.*"]
+namespaces = true
+
+[tool.setuptools.package-data]
+meteorcraft_ui = ["assets/*.svg"]
+meteor_align = ["*.json", "assets/*", "vendor/**/*.py"]
+
+[tool.setuptools.exclude-package-data]
+meteor_align = ["reviewed_scene_dependencies.json"]

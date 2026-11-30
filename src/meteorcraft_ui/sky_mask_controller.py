@@ -1,0 +1,242 @@
+"""Generate and publish the adopted panorama's target matte independently of UI tasks."""
+import logging
+from threading import Event
+from time import perf_counter, sleep
+
+from PyQt5 import QtCore, QtWidgets
+
+from .calibration_actions import CalibrationThread
+from .ui.task_progress import TaskProgress
+
+
+class SkyMasks(QtCore.QObject):
+    def __init__(self, reference):
+        super().__init__(reference)
+        self.reference = reference
+        self.controller = reference.controller
+        self.session = reference.session
+        self.page = reference.window._meteors
+        self.worker = self.failed = self.checked = None
+        self.adopted = None
+        self.requested = self.paused = None
+        self.failed_preview = None
+        self.overlay = TaskProgress(reference.window, stop=self.cancel)
+        self.page.ensure_composite_mask = self.request_preview
+        self.page.composite_mask_ready = self.can_render
+        self.error = ""
+        self.foreground = Event()
+        self.priority = QtCore.QTimer(self)
+        self.priority.setInterval(60)
+        self.priority.timeout.connect(self.check_priority)
+        self.timer = QtCore.QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.timeout.connect(self.refresh)
+        self.page.sky_retry_button.clicked.connect(self.retry)
+        reference.window.settings_project_busy_changed.connect(lambda _: self.update_overlay())
+        reference.window.page_requested.connect(lambda _: self.timer.start(0))
+        QtWidgets.QApplication.instance().aboutToQuit.connect(self.stop)
+
+    def stop(self):
+        self.timer.stop()
+        self.priority.stop()
+        if self.worker:
+            self.worker.cancelled.set()
+            self.worker.wait()
+
+    def current_key(self):
+        meta = (self.session.project or {}).get("meteorcraft_ui", {})
+        base = meta.get("selected_reference") or {}
+        return self.session.material_token, base.get("image_signature"), base.get("stitch_geometry")
+
+    def request_preview(self):
+        key = self.current_key()
+        if self.worker and self.worker.cancelled.is_set() and self.paused == key:
+            return False
+        self.requested = key
+        if self.paused == key:
+            self.paused = None
+        if self.failed == key:
+            self.failed = None
+        self.refresh()
+        if self.ready:
+            self.requested = None
+        return self.ready
+
+    def can_render(self):
+        stamp = self.page._project_stamp
+        if not self.checked or not stamp or not self.valid:
+            return False
+        _, base, digest, flags = stamp
+        key, mask = self.checked
+        return (key == (self.session.material_token,base.get("image_signature"),base.get("stitch_geometry"))
+                and (digest,flags) == (mask.get("digest"),mask.get("uncertain_digest")))
+
+    def resume_preview(self, key):
+        if (self.requested == key == self.current_key() and self.ready
+                and self.reference.window.current_page == "meteors"):
+            self.requested = None
+            self.page.resume_composite()
+
+    def cancel(self):
+        if self.worker:
+            self.paused = self.worker.captured
+            self.requested = None
+            self.worker.cancelled.set()
+            self.update_overlay()
+
+    def update_overlay(self):
+        worker = self.worker
+        window = self.reference.window
+        owns_stop = worker and (self.requested == worker.captured or self.paused == worker.captured)
+        visible = (worker and window.current_page == "meteors" and worker.captured == self.current_key()
+                   and (owns_stop or not (self.controller.busy or window._task_kind)))
+        window.priority_progress = self.overlay if visible and owns_stop else None
+        if visible:
+            stopping = worker.cancelled.is_set()
+            self.overlay.stop_button.setEnabled(not stopping)
+            self.overlay.show_progress("正在停止…" if stopping else "正在生成天空遮罩",
+                                       0, 0, indeterminate=True)
+            if owns_stop:
+                window.progress_overlay.progress_card.hide()
+        elif self.overlay.progress_active:
+            self.overlay.finish_progress(False)
+
+    def check_priority(self):
+        meteors = getattr(self.controller,"meteors",None)
+        details = (getattr(meteors,"detail",None), getattr(meteors,"dialog_detail",None),
+                   getattr(getattr(self.controller,"stitching",None),"detail",None))
+        if self.controller.busy or any(getattr(detail,"worker",None) for detail in details):
+            self.foreground.set()
+        else:
+            self.foreground.clear()
+
+    def retry(self):
+        key = self.current_key()
+        if self.failed != key or self.worker or self.controller.busy:
+            return
+        self.failed = None
+        if self.failed_preview == key or self.page.view == "composite":
+            self.requested = key
+        self.failed_preview = None
+        self.refresh()
+
+    def status(self, message, *, failed=False):
+        self.page.sky_status.setText(message)
+        self.page.sky_status.setVisible(bool(message))
+        self.page.sky_retry_button.setVisible(failed)
+        self.page.sky_actions.setVisible(failed)
+
+    def refresh(self):
+        from meteor_align import target_sky
+        project = self.session.project or {}
+        meta = project.get("meteorcraft_ui", {})
+        base = meta.get("selected_reference") or {}
+        key = (self.session.material_token, base.get("image_signature"), base.get("stitch_geometry"))
+        self.ready = False
+        if self.requested != key or self.reference.window.current_page != "meteors":
+            self.requested = None
+        if self.worker and self.worker.captured != key:
+            self.worker.cancelled.set()
+        self.update_overlay()
+        if base.get("flavor") != "desktop_stitch" or not base.get("stitch_geometry"):
+            self.status("外部 TIFF 暂不支持自动天空遮罩。" if base.get("flavor") == "external" else "")
+            return
+        mask = meta.get("target_sky_mask")
+        if target_sky.matches(project):
+            changed = self.checked != (key, mask)
+            if changed:
+                self.checked = (key,mask)
+                try:
+                    target_sky.load_mask(project)
+                    self.valid = True
+                except (ValueError, TypeError, KeyError, OSError):
+                    self.valid = False
+            if self.valid:
+                self.ready = True
+                self.failed_preview = None
+                if self.worker:
+                    self.worker.cancelled.set()
+                if self.requested == key:
+                    QtCore.QTimer.singleShot(0, lambda: self.resume_preview(key))
+                elif changed and self.page.view == "composite" and self.paused != key:
+                    self.page._schedule_preview()
+                self.status("")
+                return
+        self.checked = None
+        if self.paused == key:
+            self.status("正在停止…" if self.worker else "天空遮罩已停止。点击查看整组合成预览可重试。")
+            return
+        if self.failed == key:
+            self.status("自动天空遮罩未完成：" + self.error, failed=True)
+            if self.requested == key:
+                self.failed_preview = key
+                self.requested = None
+            return
+        if self.worker:
+            self.status("正在后台生成天空遮罩…")
+            return
+        self.status("等待为当前底图生成天空遮罩…")
+        if self.reference.window.current_page != "meteors" and key != self.adopted:
+            return
+        if self.controller.busy:
+            self.timer.start(500)
+            return
+        self.status("正在后台生成天空遮罩…")
+        def generate(cancelled):
+            from meteor_align.auto_target_sky import generate as segment
+            def yield_to_view():
+                while self.foreground.is_set() and not cancelled():
+                    sleep(.04)
+                return cancelled()
+            matte, flags = segment(base, yield_to_view)
+            return target_sky.automatic_mask(base, matte, flags)
+        self.started = perf_counter()
+        self.previous = mask
+        self.worker = CalibrationThread(generate, None, key, "自动天空遮罩", self)
+        self.worker.finished.connect(self.finished)
+        self.check_priority()
+        self.priority.start()
+        self.worker.start(QtCore.QThread.LowPriority)
+        self.update_overlay()
+
+    def finished(self):
+        worker = self.worker
+        if worker is None or self.sender() is not worker:
+            return
+        self.priority.stop()
+        logging.getLogger(__name__).info("自动天空遮罩后台耗时 %.3f 秒", perf_counter()-self.started)
+        self.finish_when_idle()
+
+    def finish_when_idle(self):
+        worker = self.worker
+        if worker is None:
+            return
+        self.check_priority()
+        if self.foreground.is_set() and not worker.cancelled.is_set():
+            QtCore.QTimer.singleShot(100, self.finish_when_idle)
+            return
+        self.worker = None
+        self.update_overlay()
+        worker.deleteLater()
+        with self.session._mutex:
+            active = self.session._active
+            if active:
+                meta = active.loaded.get("meteorcraft_ui", {})
+                base = meta.get("selected_reference") or {}
+                current = (active.material_token, base.get("image_signature"), base.get("stitch_geometry"))
+                if (current == worker.captured and not worker.cancelled.is_set()
+                        and meta.get("target_sky_mask") == self.previous):
+                    if worker.error:
+                        self.failed, self.error = current, worker.error
+                    else:
+                        self.publish(active, worker.result)
+        if self.session.path:
+            self.controller._refresh()
+
+    @staticmethod
+    def publish(active, mask):
+        for document in (active.original, active.loaded):
+            document["meteorcraft_ui"]["target_sky_mask"] = mask
+        active.meteor_token, active.export_token = object(), object()
+        active.export_inspection = active.export_delivery = None
+        active.changed()

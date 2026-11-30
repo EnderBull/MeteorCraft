@@ -1,0 +1,4 @@
+# Store text consistently; Windows command scripts retain CRLF on checkout.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf

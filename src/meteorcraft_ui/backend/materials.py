@@ -1,0 +1,96 @@
+"""Read-only material inspection for the frontend."""
+
+from collections.abc import Callable, Iterable
+from pathlib import Path
+from struct import error as StructError
+
+import cv2
+import numpy as np
+import tifffile
+
+Progress = Callable[[int, int, str], None]
+Cancelled = Callable[[], bool]
+_TIFF_SUFFIXES = {".tif", ".tiff"}
+_PREVIEW_LIMIT = 1600
+
+
+def scan_materials(
+    paths: Iterable[str | Path],
+    validate_page: Callable,
+    progress: Progress | None,
+    cancelled: Cancelled | None,
+) -> dict:
+    """Validate TIFF directories without decoding pixel data."""
+    files = list(paths)
+    items = []
+    issues = []
+    if progress is not None:
+        progress(0, len(files), "正在检查 TIFF 文件")
+    for index, path in enumerate(files, 1):
+        if cancelled is not None and cancelled():
+            return {"items": [], "issues": issues, "cancelled": True}
+        try:
+            items.append(_inspect_tiff(Path(path), validate_page))
+        except (tifffile.TiffFileError, StructError, IndexError):
+            issues.append({"path": str(path), "reason": "无法读取 TIFF 文件头或图像目录。"})
+        except (OSError, ValueError, OverflowError) as error:
+            issues.append({"path": str(path), "reason": str(error)})
+        if progress is not None:
+            progress(index, len(files), Path(path).name)
+
+    was_cancelled = cancelled is not None and cancelled()
+    return {"items": [] if was_cancelled else items, "issues": issues, "cancelled": was_cancelled}
+
+
+def _single_rgb_page(image: tifffile.TiffFile, validate_page: Callable) -> tuple[tifffile.TiffPage, int, int]:
+    if len(image.pages) != 1:
+        raise ValueError("TIFF 须恰好包含一个主图像页面，请选择单张照片。")
+    page = image.pages[0]
+    height, width, _ = validate_page(page, False)
+    if page.axes != "YXS" or height < 1 or width < 1:
+        raise ValueError("TIFF 的像素尺寸或 RGB 通道排列不受支持。")
+    if page.bitspersample not in (8, 16):
+        raise ValueError("请选择 8 位或 16 位 RGB TIFF。")
+    return page, width, height
+
+
+def _inspect_tiff(path: Path, validate_page: Callable) -> dict:
+    if path.suffix.lower() not in _TIFF_SUFFIXES:
+        raise ValueError("请选择 .tif 或 .tiff 格式的照片。")
+    path = path.resolve(strict=True)
+    with tifffile.TiffFile(path) as image:
+        page, width, height = _single_rgb_page(image, validate_page)
+        offsets = page.dataoffsets
+        counts = page.databytecounts
+        size = image.filehandle.size
+        if not offsets or len(offsets) != len(counts) or any(
+            offset < 0 or count < 0 or offset + count > size or (offset == 0 and count > 0)
+            for offset, count in zip(offsets, counts)
+        ):
+            raise ValueError("TIFF 像素数据的目录范围无效或文件已截断。")
+        return {
+            "path": str(path), "width": width, "height": height, "bit_depth": page.bitspersample,
+        }
+
+
+def read_material_preview(
+    path: str | Path, display_rgb: Callable, validate_page: Callable,
+) -> np.ndarray:
+    """Decode the validated TIFF page and bound both dimensions of the preview."""
+    with tifffile.TiffFile(path) as image:
+        page, width, height = _single_rgb_page(image, validate_page)
+        pixels = page.asarray()
+        icc = page.tags[34675].value if 34675 in page.tags else None
+
+    if max(width, height) > _PREVIEW_LIMIT:
+        scale = _PREVIEW_LIMIT / max(width, height)
+        size = (max(1, round(width * scale)), max(1, round(height * scale)))
+        pixels = cv2.resize(pixels, size, interpolation=cv2.INTER_AREA)
+    if icc:
+        from meteor_align.display_color import display_pixels
+        from meteor_align.image_input import normalize
+        return display_pixels(normalize(pixels), False, icc)
+    small = pixels.astype(np.float32)
+    if pixels.dtype == np.uint8:
+        small *= 257
+    return display_rgb(small)
