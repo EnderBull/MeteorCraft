@@ -20,12 +20,12 @@ MeteorCraft 是面向星空摄影师的 Windows 桌面工具。你可以拼接�
 
 ## 下载安装（推荐）
 
-在本仓库的 **[Releases](https://github.com/menh6306-cyber/MeteorCraft/releases)** 页面下载 Windows 64 位独立安装包 **`MeteorCraft-1.1.1-windows-x64.msi`**。双击安装 **MeteorCraft 1.1.1**，安装包内置 Python、Qt、拼接工具和运行资源，并会在开始菜单和桌面创建快捷方式。安装包支持从 1.0 和 1.1 升级，已实测从 1.1 升级。此版本未做数字签名。
+在本仓库的 **[Releases](https://github.com/menh6306-cyber/MeteorCraft/releases)** 页面下载 Windows 64 位独立安装包 **`MeteorCraft-1.1.2-windows-x64.msi`**。双击安装 **MeteorCraft 1.1.2**，安装包内置 Python、Qt、拼接工具和运行资源，并会在开始菜单和桌面创建快捷方式。此版本未做数字签名。
 
 同一 Release 附有 `SHA256SUMS.txt`。在下载目录打开 PowerShell，运行以下命令，将结果与校验文件中 **MSI 文件名对应的那一行** 比对：
 
 ```powershell
-Get-FileHash .\MeteorCraft-1.1.1-windows-x64.msi -Algorithm SHA256
+Get-FileHash .\MeteorCraft-1.1.2-windows-x64.msi -Algorithm SHA256
 ```
 
 ## 核心功能
