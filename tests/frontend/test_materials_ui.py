@@ -1,12 +1,14 @@
 """Exercise the materials page with snapshots and a worker-supplied image."""
 
 import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt5.QtCore import QTimer, Qt
-from PyQt5.QtGui import QImage
+from PyQt5.QtCore import QMimeData, QTimer, QUrl, Qt
+from PyQt5.QtGui import QDragEnterEvent, QDragLeaveEvent, QDragMoveEvent, QDropEvent, QImage
 from PyQt5.QtTest import QSignalSpy, QTest
 from PyQt5.QtWidgets import QApplication
 
@@ -120,6 +122,134 @@ class MaterialsUiTests(unittest.TestCase):
         pick(toolbar, "base")
         self.assertEqual(list(imports), [["meteor"], ["base"]])
         self.assertTrue(self.page.purpose_buttons["meteor"].isChecked())
+
+    def drop_folder(self):
+        folder = TemporaryDirectory(dir=Path(__file__).resolve().parents[2])
+        self.addCleanup(folder.cleanup)
+        return Path(folder.name)
+
+    def drop_mime(self, *paths):
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(path)) for path in paths])
+        return mime
+
+    def send_drag(self, event_type, target, mime):
+        # Deliver through the window so Qt finds the actual drop target under the cursor.
+        position = target.mapTo(self.window, target.rect().center())
+        event = event_type(position, Qt.CopyAction | Qt.MoveAction, mime, Qt.LeftButton, Qt.NoModifier)
+        self.app.sendEvent(self.window.windowHandle(), event)
+        return event
+
+    def test_drop_tiff_on_empty_canvas_and_populated_table(self):
+        folder = self.drop_folder()
+        paths = [folder / "夜空.TIF", folder / "meteor.tiff"]
+        for path in paths:
+            path.touch()
+        mime = self.drop_mime(*paths)
+        imports = QSignalSpy(self.window.import_material_files_requested)
+        self.addCleanup(apply_theme, self.app)
+
+        for mode, populated, purpose in (("dark", False, "base"), ("light", True, "meteor")):
+            with self.subTest(mode=mode):
+                apply_theme(self.app, mode)
+                if populated:
+                    self.set_materials()
+                    self.page.purpose_buttons["meteor"].click()
+                self.app.processEvents()
+                target = self.page.table.viewport() if populated else self.page.empty
+                self.assertTrue(target.isVisible())
+
+                enter = self.send_drag(QDragEnterEvent, target, mime)
+                self.assertTrue(enter.isAccepted())
+                self.assertTrue(self.page._drop_overlay.isVisible())
+                self.assertTrue(self.send_drag(QDragMoveEvent, target, mime).isAccepted())
+                self.app.sendEvent(self.window.windowHandle(), QDragLeaveEvent())
+                self.assertFalse(self.page._drop_overlay.isVisible())
+
+                self.send_drag(QDragEnterEvent, target, mime)
+                drop = self.send_drag(QDropEvent, target, mime)
+                self.assertTrue(drop.isAccepted())
+                self.assertEqual(drop.dropAction(), Qt.CopyAction)
+                self.assertFalse(self.page._drop_overlay.isVisible())
+                dialog = self.app.activeModalWidget()
+                self.assertIsInstance(dialog, ImportMaterialsDialog)
+                self.assertIs(dialog.initial_card, dialog.choices[purpose])
+                QTest.mouseClick(dialog.choices[purpose], Qt.LeftButton)
+        expected_paths = [str(path) for path in paths]
+        self.assertEqual(list(imports), [[expected_paths, "base"], [expected_paths, "meteor"]])
+
+    def test_cancel_dropped_import_keeps_project_unchanged(self):
+        photo = self.drop_folder() / "photo.tif"
+        photo.touch()
+        mime = self.drop_mime(photo)
+        imports = QSignalSpy(self.window.import_material_files_requested)
+        self.send_drag(QDragEnterEvent, self.page.empty, mime)
+        self.send_drag(QDropEvent, self.page.empty, mime)
+        dialog = self.app.activeModalWidget()
+        self.assertIsInstance(dialog, ImportMaterialsDialog)
+        QTest.keyClick(dialog, Qt.Key_Escape)
+
+        self.assertEqual(list(imports), [])
+        self.assertEqual(self.model.rowCount(), 0)
+        self.assertIsNone(self.app.activeModalWidget())
+
+    def test_drop_folder_collects_supported_files_in_order_once(self):
+        folder = self.drop_folder()
+        first, second = folder / "a.TIFF", folder / "B.tif"
+        for path in (second, folder / "notes.txt", first):
+            path.touch()
+        (folder / "folder.tif").mkdir()
+        mime = self.drop_mime(folder, first, folder)
+        imports = QSignalSpy(self.window.import_material_files_requested)
+
+        self.assertTrue(self.send_drag(QDragEnterEvent, self.page.empty, mime).isAccepted())
+        self.assertTrue(self.send_drag(QDropEvent, self.page.empty, mime).isAccepted())
+        dialog = self.app.activeModalWidget()
+        self.assertIsInstance(dialog, ImportMaterialsDialog)
+        QTest.mouseClick(dialog.choices["meteor"], Qt.LeftButton)
+        self.assertEqual(list(imports), [[[str(first), str(second)], "meteor"]])
+
+    def test_drop_while_busy_is_ignored(self):
+        photo = self.drop_folder() / "photo.tif"
+        photo.touch()
+        mime = self.drop_mime(photo)
+        imports = QSignalSpy(self.window.import_material_files_requested)
+        self.send_drag(QDragEnterEvent, self.page.empty, mime)
+        self.assertTrue(self.page._drop_overlay.isVisible())
+        self.window.set_import_state(True, 0, 1)
+        self.assertFalse(self.page._drop_overlay.isVisible())
+        self.assertFalse(self.send_drag(QDragMoveEvent, self.page.empty, mime).isAccepted())
+        self.assertFalse(self.send_drag(QDropEvent, self.page.empty, mime).isAccepted())
+        self.assertFalse(self.send_drag(QDragEnterEvent, self.page.empty, mime).isAccepted())
+        self.assertEqual(list(imports), [])
+        self.assertIsNone(self.app.activeModalWidget())
+
+    def test_unsupported_drop_shows_non_modal_notice(self):
+        folder = self.drop_folder()
+        paths = [folder / "photo.jpg", folder / "notes.txt"]
+        for path in paths:
+            path.touch()
+        imports = QSignalSpy(self.window.import_material_files_requested)
+
+        for mime, highlight in ((self.drop_mime(*paths), False), (self.drop_mime(folder), True)):
+            self.send_drag(QDragEnterEvent, self.page.empty, mime)
+            self.assertEqual(self.page._drop_overlay.isVisible(), highlight)
+            self.assertFalse(self.send_drag(QDropEvent, self.page.empty, mime).isAccepted())
+            self.assertFalse(self.page._drop_overlay.isVisible())
+            self.assertIsNone(self.app.activeModalWidget())
+            self.assertTrue(self.window._banner.isVisible())
+            self.assertIn("未找到可导入的 TIFF 照片", self.window._banner_text.text())
+        self.assertEqual(list(imports), [])
+        self.assertEqual(self.model.rowCount(), 0)
+
+    def test_drag_without_local_urls_is_ignored(self):
+        text = QMimeData()
+        text.setText("photo.tif")
+        remote = QMimeData()
+        remote.setUrls([QUrl("https://example.com/photo.tif")])
+        for mime in (text, remote):
+            self.assertFalse(self.send_drag(QDragEnterEvent, self.page.empty, mime).isAccepted())
+            self.assertFalse(self.page._drop_overlay.isVisible())
 
     def test_filters_and_legacy_usage(self):
         self.assertEqual(self.page.empty_title.text(), "还没有素材")

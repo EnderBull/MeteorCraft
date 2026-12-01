@@ -46,6 +46,7 @@ class ProjectController(QtCore.QObject):
         window.home_requested.connect(self.return_home)
         window.page_requested.connect(self.page_changed)
         window.import_materials_requested.connect(self.choose_materials)
+        window.import_material_files_requested.connect(self.import_materials)
         window.cancel_import_requested.connect(self.cancel_import)
         window.material_enabled_requested.connect(self.set_material_enabled)
         window.material_usage_requested.connect(self.set_material_usage)

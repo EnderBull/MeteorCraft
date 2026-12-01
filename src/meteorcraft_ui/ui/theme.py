@@ -409,6 +409,13 @@ QTableView#materialsTable QHeaderView::section {{
     background: {surface_2}; color: {text_secondary}; border: 0;
     border-bottom: 1px solid {panel_border}; padding: 6px;
 }}
+QFrame#materialsDropOverlay {{
+    background: {accent_subtle}; border: 2px dashed {accent_outline}; border-radius: {radius_panel}px;
+}}
+QLabel#materialsDropCaption {{
+    background: {surface_1}; color: {text_primary}; border: 1px solid {accent_outline};
+    border-radius: {radius_control}px; padding: 8px 14px; font-weight: 600;
+}}
 QLabel#materialPreview {{
     background: {canvas}; color: {canvas_text_secondary}; border-radius: {radius_group}px;
 }}

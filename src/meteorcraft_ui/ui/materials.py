@@ -2,7 +2,8 @@
 
 from collections import OrderedDict
 from dataclasses import dataclass, replace
-from pathlib import PureWindowsPath
+from pathlib import Path, PureWindowsPath
+import stat
 
 from PyQt5.QtCore import (
     QAbstractTableModel, QEvent, QItemSelectionModel, QModelIndex, QSize, QSignalBlocker, Qt, pyqtSignal,
@@ -24,6 +25,38 @@ USAGES = {"base": "底图", "meteor": "流星", "both": "底图＋流星"}
 ROLES = {"sky": "含天空", "mixed": "含天空（局部地景）", "ground": "纯地景"}
 ROLE_CHOICES = dict(ROLES, unclassified="待分类")
 FILTERS = {"all": "全部", "waiting": "待确认", "problem": "需处理", "disabled": "未参与"}
+_TIFF_SUFFIXES = {".tif", ".tiff"}
+
+
+def _drop_path_mode(path):
+    try:
+        info = path.lstat()
+    except (OSError, ValueError):
+        return 0
+    if getattr(info, "st_reparse_tag", None) == stat.IO_REPARSE_TAG_MOUNT_POINT:
+        return 0
+    return info.st_mode
+
+
+def _is_dropped_tiff(path, mode):
+    return path.suffix.lower() in _TIFF_SUFFIXES and stat.S_ISREG(mode)
+
+
+def _collect_dropped_tiffs(paths):
+    files = {}
+    for path in paths:
+        mode = _drop_path_mode(path)
+        if _is_dropped_tiff(path, mode):
+            files[path] = None
+        elif stat.S_ISDIR(mode):
+            try:
+                children = sorted(path.iterdir(), key=lambda child: (child.name.casefold(), child.name))
+            except OSError:
+                continue
+            for child in children:
+                if child.suffix.lower() in _TIFF_SUFFIXES and stat.S_ISREG(_drop_path_mode(child)):
+                    files[child] = None
+    return [str(path) for path in files]
 
 
 def _record(value):
@@ -680,6 +713,8 @@ class MaterialInspector(QWidget):
 
 class MaterialsPage(QWidget):
     import_requested = pyqtSignal(str)
+    files_dropped = pyqtSignal(list, str)
+    import_notice = pyqtSignal(str)
     enabled_requested = pyqtSignal(str, str, bool)
     preview_requested = pyqtSignal(str)
     remove_requested = pyqtSignal()
@@ -689,6 +724,7 @@ class MaterialsPage(QWidget):
     def __init__(self):
         super().__init__()
         self.setMinimumWidth(0)
+        self.setAcceptDrops(True)
         self._materials = []
         self._stale = {}
         self._base_step = "type"
@@ -732,6 +768,7 @@ class MaterialsPage(QWidget):
 
         search_row = QHBoxLayout()
         self.search = QLineEdit()
+        self.search.setAcceptDrops(False)
         self.search.setMinimumWidth(0)
         self.search.setPlaceholderText("按文件名查找")
         self.search.setAccessibleName("按文件名查找")
@@ -767,6 +804,7 @@ class MaterialsPage(QWidget):
         self.table.setShowGrid(False)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.table.setDragDropMode(QAbstractItemView.NoDragDrop)
         self.table.setToolTip("Ctrl 或 Shift 选择多张照片。右键可移出当前用途或重关联原照片。")
         self.table.setAlternatingRowColors(True)
         self.table.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
@@ -828,6 +866,18 @@ class MaterialsPage(QWidget):
         stage.addStretch(58)
         self.stack.addWidget(self.empty)
         outer.addWidget(self.stack, 1)
+
+        self._drop_overlay = frame("materialsDropOverlay")
+        self._drop_overlay.setParent(self)
+        self._drop_overlay.setAttribute(Qt.WA_TransparentForMouseEvents)
+        overlay_layout = QVBoxLayout(self._drop_overlay)
+        overlay_layout.setContentsMargins(12, 12, 12, 20)
+        overlay_layout.addStretch()
+        caption = label("松开以导入照片并选择用途")
+        caption.setObjectName("materialsDropCaption")
+        caption.setAlignment(Qt.AlignCenter)
+        overlay_layout.addWidget(caption, 0, Qt.AlignHCenter)
+        self._drop_overlay.hide()
         self._refresh()
 
     def changeEvent(self, event):
@@ -841,9 +891,65 @@ class MaterialsPage(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self._drop_overlay.setGeometry(self.rect())
         horizontal = event.size().width() >= 630
         self.toolbar.setDirection(QBoxLayout.LeftToRight if horizontal else QBoxLayout.TopToBottom)
         self.search.setMaximumWidth(200 if horizontal else 16777215)
+
+    def _local_drop_paths(self, event):
+        if self._busy or not self.isEnabled() or not (event.possibleActions() & Qt.CopyAction):
+            return []
+        mime = event.mimeData()
+        if not mime.hasUrls():
+            return []
+        return [Path(path) for url in mime.urls() if url.isLocalFile() and (path := url.toLocalFile())]
+
+    def dragEnterEvent(self, event):
+        self.dragMoveEvent(event)
+
+    def dragMoveEvent(self, event):
+        paths = self._local_drop_paths(event)
+        for path in paths:
+            mode = _drop_path_mode(path)
+            if stat.S_ISDIR(mode) or _is_dropped_tiff(path, mode):
+                self._drop_overlay.raise_()
+                self._drop_overlay.show()
+                break
+        else:
+            self._drop_overlay.hide()
+        if paths:
+            # Keep receiving local drops so unsupported files get a visible notice.
+            event.setDropAction(Qt.CopyAction)
+            event.accept()
+        else:
+            event.ignore()
+
+    def dragLeaveEvent(self, event):
+        self._drop_overlay.hide()
+        event.accept()
+
+    def dropEvent(self, event):
+        self._drop_overlay.hide()
+        paths = self._local_drop_paths(event)
+        if not paths:
+            event.ignore()
+            return
+        files = _collect_dropped_tiffs(paths)
+        if not files:
+            event.ignore()
+            self.import_notice.emit("未找到可导入的 TIFF 照片（仅支持 .tif / .tiff）。")
+            return
+
+        event.setDropAction(Qt.CopyAction)
+        event.accept()
+        dialog = ImportMaterialsDialog(self._purpose, self.window())
+        dialog.purpose_chosen.connect(lambda purpose: self._request_dropped_import(files, purpose))
+        dialog.finished.connect(dialog.deleteLater)
+        dialog.open()
+
+    def _request_dropped_import(self, files, purpose):
+        if not self._busy:
+            self.files_dropped.emit(files, purpose)
 
     def eventFilter(self, watched, event):
         if watched is self.table.viewport() and event.type() in (QEvent.MouseMove, QEvent.Leave):
@@ -919,6 +1025,8 @@ class MaterialsPage(QWidget):
         if active:
             self._request_preview()
             self._queue_visible_thumbnails()
+        else:
+            self._drop_overlay.hide()
 
     def set_project(self, project, project_dir=None):
         groups = {row["id"]: row.get("name") or row["id"] for row in project.get("groups", [])}
@@ -961,6 +1069,8 @@ class MaterialsPage(QWidget):
 
     def set_busy(self, busy):
         self._busy = busy
+        if busy:
+            self._drop_overlay.hide()
         self.import_button.setEnabled(not busy)
         self.empty_import_button.setEnabled(not busy)
         for row in range(self.model.rowCount()):
