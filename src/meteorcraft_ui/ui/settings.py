@@ -1,16 +1,15 @@
 """Application preferences, local help, and confirmed storage maintenance."""
 
 from PyQt5.QtCore import QSize, Qt, pyqtSignal
-from PyQt5.QtGui import QIcon
 from PyQt5.QtWidgets import (
-    QButtonGroup, QCheckBox, QComboBox, QDialog, QFormLayout, QHBoxLayout, QLineEdit, QPlainTextEdit,
+    QApplication, QButtonGroup, QCheckBox, QDialog, QFormLayout, QHBoxLayout, QLineEdit, QPlainTextEdit,
     QPushButton, QSizePolicy, QSpinBox, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from .. import __version__
 from .materials import detail_group
 from .theme import TOKENS
-from .widgets import frame, glyph_pixmap, label, scroll_area
+from .widgets import bind_glyph, frame, label, scroll_area
 
 
 SECTIONS = {
@@ -40,7 +39,7 @@ def _segments(options, choose, icons=None):
         button = _button(text, lambda checked, value=key: choose(value), "panoramaMode")
         button.setCheckable(True)
         if icons:
-            button.setIcon(QIcon(glyph_pixmap(icons[key], 16)))
+            bind_glyph(button, icons[key], 16)
             button.setIconSize(QSize(16, 16))
         group.addButton(button)
         row.addWidget(button)
@@ -193,6 +192,7 @@ class StorageCard(QWidget):
 
 
 class SettingsPage(QWidget):
+    theme_requested = pyqtSignal(str)
     save_requested = pyqtSignal(dict)
     usage_requested = pyqtSignal(str)
     cleanup_requested = pyqtSignal(str)
@@ -246,12 +246,17 @@ class SettingsPage(QWidget):
         space.setContentsMargins(0, 0, 0, 0)
         card, box = _card("工作台外观")
         form = _form()
-        theme = QComboBox()
-        theme.addItem("深色 · 中性灰")
-        theme.setEnabled(False)
-        theme.setAccessibleName("界面主题")
-        form.addRow(_field_label("主题"), theme)
-        form.addRow(_field_label("主题切换"), _placeholder("后续开发"))
+        themes, self.theme_choices = _segments(
+            {"dark": "深色", "light": "浅色"}, self.theme_requested.emit
+        )
+        themes.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+        for button in self.theme_choices.values():
+            button.setProperty("role", "themeChoice")
+            button.setAccessibleName(button.text() + "主题")
+            button.setMinimumWidth(72)
+        current = QApplication.instance().property("meteorcraftTheme") or "dark"
+        self.theme_choices[current].setChecked(True)
+        form.addRow(_field_label("主题"), themes)
         form.addRow(_field_label("界面字体调整"), _placeholder("后续开发"))
         box.addLayout(form)
         space.addWidget(card)

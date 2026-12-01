@@ -11,6 +11,7 @@ from .application.session import ProjectError, ProjectSession
 from .application.material_tasks import MaterialPreviewThread, MaterialScanThread
 from .ui.dialogs import NewProjectDialog, UnsavedChangesDialog
 from .ui.theme import apply_theme
+from .ui.appearance import saved_theme
 from .ui.window import MainWindow
 from .qt_runtime import prepare_qt
 from .processing import ProcessingController
@@ -580,7 +581,7 @@ def run(session: ProjectSession, project: Path | None = None) -> int:
     app.setApplicationName("MeteorCraft")
     from . import __version__
     app.setApplicationVersion(__version__)
-    apply_theme(app)
+    apply_theme(app, saved_theme())
     icon = Path(__file__).parent / "assets" / "meteorcraft-icon.svg"
     app.setWindowIcon(QtGui.QIcon(str(icon)))
     window = MainWindow()

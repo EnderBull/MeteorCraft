@@ -11,7 +11,7 @@ from PyQt5.QtWidgets import (
 
 from .meteors import MeteorImageView
 from .theme import TOKENS
-from .widgets import frame, glyph_pixmap, label, scroll_area
+from .widgets import bind_glyph, frame, label, scroll_area
 
 
 VIEWS = {"base": "底图", "meteors": "流星层", "composite": "完整合成", "range": "范围检查"}
@@ -223,13 +223,14 @@ class ExportPage(QWidget):
         self.canvas_tag.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.canvas_tag.move(12, 12)
         self.canvas_message = label(role="caption", wrap=True)
+        self.canvas_message.setProperty("canvasCaption", True)
         self.canvas_message.setAlignment(Qt.AlignCenter)
         self.empty_overlay = QWidget(self.image.viewport())
         self.empty_overlay.setAttribute(Qt.WA_TransparentForMouseEvents)
         empty_layout = QVBoxLayout(self.empty_overlay)
         empty_layout.addStretch()
         self.empty_icon = label()
-        self.empty_icon.setPixmap(glyph_pixmap("export", 40, "text_tertiary"))
+        bind_glyph(self.empty_icon, "export", 40, "canvas_muted")
         empty_layout.addWidget(self.empty_icon, 0, Qt.AlignCenter)
         empty_layout.addWidget(self.canvas_message)
         empty_layout.addStretch()

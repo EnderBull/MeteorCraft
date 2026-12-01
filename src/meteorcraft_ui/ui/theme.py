@@ -3,7 +3,7 @@
 from PyQt5.QtGui import QColor, QFont, QFontDatabase, QPalette
 
 
-TOKENS = {
+_DARK_TOKENS = {
     "bg_base": "#141414",
     "bg_home_glow": "#1d1d1d",
     "bg_nav": "#181818",
@@ -13,8 +13,17 @@ TOKENS = {
     "surface_card": "#292929",
     "surface_card_hover": "#2f2f2f",
     "recessed": "#121212",
+    "stage_bg": "#090909",
+    # Keep image inspection and its overlays stable in both app themes.
     "canvas": "#090909",
     "canvas_checker": "#131313",
+    "canvas_text_secondary": "#aaaaaa",
+    "canvas_accent": "#f2b35b",
+    "canvas_run": "#7cc4e8",
+    "canvas_error": "#ff8f8f",
+    "canvas_guide": "#aaaaaa",
+    "canvas_muted": "#707070",
+    "canvas_outline": "#f2f2f2",
     "home_tile": "#191919",
     "highlight_top": "rgba(255,255,255,15)",
     "highlight_strong": "rgba(255,255,255,30)",
@@ -24,14 +33,19 @@ TOKENS = {
     "accent": "#f2b35b",
     "accent_hover": "#f7c47c",
     "accent_press": "#d99a42",
+    "accent_text": "#f2b35b",
+    "accent_outline": "#f2b35b",
     "on_accent": "#2a1a04",
     "accent_subtle": "rgba(242,179,91,28)",
+    "accent_selection": "rgba(242,179,91,42)",
     "st_idle": "#8e8e8e",
     "st_run": "#7cc4e8",
     "st_wait": "#f5c451",
     "st_err": "#ff8f8f",
     "st_rev": "#a5b4fc",
     "st_ok": "#6ccb8f",
+    "error_button": "rgba(255,143,143,24)",
+    "error_button_hover": "rgba(255,143,143,43)",
     "radius_control": 7,
     "radius_group": 10,
     "radius_panel": 12,
@@ -45,6 +59,10 @@ TOKENS = {
     "arrow_idle": "#5a5a5a",
     "dialog_focus": "rgba(255,255,255,90)",
     "float_shadow": "#60000000",
+    "caption_hover": "#12ffffff",
+    "caption_press": "#0affffff",
+    "tile_shadow": "#33000000",
+    "tile_shadow_active": "#99000000",
     "toolbar_height": 40,
     "action_height": 36,
     "badge_height": 22,
@@ -54,10 +72,85 @@ TOKENS = {
     "check_edge_hover": "#73ffffff",
     "material_selected": "#2b2b2b",
     "disabled_highlight": "rgba(255,255,255,18)",
+    "import_panel": "#232323",
+    "scroll_handle": "rgba(255,255,255,40)",
+    "scroll_handle_hover": "rgba(255,255,255,82)",
+    "menu_border": "rgba(255,255,255,26)",
+    "menu_separator": "rgba(255,255,255,18)",
+    "home_tile_edge": "rgba(255,255,255,10)",
+    "home_tile_warm": "#26221c",
+    "home_tile_warm_edge": "rgba(242,179,91,32)",
+    "home_tile_active_end": "#202020",
+    "home_tile_active_warm": "#3b3020",
+    "home_tile_active_warm_edge": "rgba(242,179,91,85)",
+    "home_glyph": "#222222",
+    "home_arrow": "#424242",
     "control_sm": 28,
     "control_md": 32,
     "control_lg": 44,
 }
+
+_LIGHT_TOKENS = {
+    **_DARK_TOKENS,
+    "bg_base": "#f1f1f1",
+    "bg_home_glow": "#fcfcfc",
+    "bg_nav": "#e9e9e9",
+    "surface_1": "#fafafa",
+    "surface_2": "#eaeaea",
+    "surface_3": "#dfdfdf",
+    "surface_card": "#f6f6f6",
+    "surface_card_hover": "#ececec",
+    "recessed": "#e6e6e6",
+    "stage_bg": "#dedede",
+    "home_tile": "#f8f8f8",
+    "highlight_top": "rgba(0,0,0,24)",
+    "highlight_strong": "rgba(0,0,0,41)",
+    "text_primary": "#242424",
+    "text_secondary": "#515151",
+    "text_tertiary": "#626262",
+    "accent": "#e9ac55",
+    "accent_hover": "#f1ba6d",
+    "accent_press": "#d89537",
+    "accent_text": "#7e470a",
+    "accent_outline": "#96580e",
+    "on_accent": "#352002",
+    "accent_subtle": "rgba(173,109,25,31)",
+    "accent_selection": "rgba(173,109,25,43)",
+    "st_idle": "#545454",
+    "st_run": "#005774",
+    "st_wait": "#754700",
+    "st_err": "#a12630",
+    "st_rev": "#503e94",
+    "st_ok": "#285e38",
+    "error_button": "rgba(161,38,48,18)",
+    "error_button_hover": "rgba(161,38,48,34)",
+    "arrow_idle": "#626262",
+    "dialog_focus": "rgba(20,20,20,140)",
+    "float_shadow": "#33000000",
+    "caption_hover": "#14000000",
+    "caption_press": "#20000000",
+    "tile_shadow": "#18000000",
+    "tile_shadow_active": "#38000000",
+    "check_edge": "#80333333",
+    "check_edge_hover": "#b3333333",
+    "material_selected": "#dedede",
+    "disabled_highlight": "rgba(0,0,0,17)",
+    "import_panel": "#f8f8f8",
+    "scroll_handle": "rgba(0,0,0,49)",
+    "scroll_handle_hover": "rgba(0,0,0,88)",
+    "menu_border": "rgba(0,0,0,34)",
+    "menu_separator": "rgba(0,0,0,24)",
+    "home_tile_edge": "rgba(0,0,0,24)",
+    "home_tile_warm": "#fff1dc",
+    "home_tile_warm_edge": "rgba(150,88,14,41)",
+    "home_tile_active_end": "#efefef",
+    "home_tile_active_warm": "#ffe5bf",
+    "home_tile_active_warm_edge": "rgba(150,88,14,83)",
+    "home_glyph": "#eaeaea",
+    "home_arrow": "#626262",
+}
+
+TOKENS = _DARK_TOKENS.copy()
 
 STYLE = """
 QWidget {{ color: {text_primary}; font-size: {font_md}px; }}
@@ -70,16 +163,17 @@ QLabel[role="heading"] {{ font-size: {font_xl}px; font-weight: 600; }}
 QLabel[role="display"] {{ font-size: {display_size}px; font-weight: 600; }}
 QLabel[role="homeFoot"] {{ color: {text_tertiary}; font-size: {font_xs}px; }}
 QLabel[role="error"] {{ color: {st_err}; }}
-QLabel[role="dirty"] {{ color: {accent}; }}
+QLabel[role="dirty"] {{ color: {accent_text}; }}
 QLabel[role="badge"] {{
     color: {text_secondary}; background: {surface_2}; border-radius: 12px; padding: 4px 10px;
 }}
+QLabel[canvasCaption="true"] {{ color: {canvas_text_secondary}; }}
 QFrame#sidebar, QFrame#taskBar {{ background: {bg_nav}; }}
 QFrame#panel, QFrame#errorBanner {{
     background: {surface_1}; border: 0; border-top: 1px solid {highlight_top};
     border-radius: {radius_panel}px;
 }}
-QFrame#stage {{ background: {canvas}; border-radius: {radius_panel}px; }}
+QFrame#stage {{ background: {stage_bg}; border-radius: {radius_panel}px; }}
 QFrame#group {{
     background: {surface_card}; border: 0; border-top: 1px solid {highlight_top};
     border-radius: {radius_group}px;
@@ -98,7 +192,7 @@ QPushButton[role="primary"] {{
 QPushButton[role="primary"]:hover {{ background: {accent_hover}; }}
 QPushButton[role="primary"]:pressed {{ background: {accent_press}; }}
 QDialog#importMaterialsDialog {{ background: transparent; }}
-QFrame#importMaterialsPanel {{ background: #232323; border: 0; border-top: 1px solid {highlight_top}; border-radius: {radius_panel}px; }}
+QFrame#importMaterialsPanel {{ background: {import_panel}; border: 0; border-top: 1px solid {highlight_top}; border-radius: {radius_panel}px; }}
 QPushButton#importClose {{ min-height: 0; padding: 0; background: transparent; border: 0; font-size: {font_xl}px; }}
 QPushButton#importClose:hover {{ background: {surface_2}; }}
 QLabel#materialStepNumber {{ background: {surface_2}; border-radius: 11px; color: {text_secondary}; font-family: Consolas; }}
@@ -116,7 +210,7 @@ QPushButton#emptyImportButton:pressed {{ background: {accent_press}; }}
 QPushButton#emptyImportButton:disabled {{
     background: {surface_2}; color: {text_secondary}; border-color: transparent; border-top: 1px solid {disabled_highlight};
 }}
-QPushButton#emptyImportButton[keyboardFocus="true"]:focus {{ border: 2px solid {accent}; }}
+QPushButton#emptyImportButton[keyboardFocus="true"]:focus {{ border: 2px solid {accent_outline}; }}
 QPushButton:disabled, QPushButton[role="primary"]:disabled {{
     background: {surface_2}; color: {text_secondary}; border-color: transparent; border-top: 1px solid {disabled_highlight};
 }}
@@ -150,38 +244,38 @@ QLineEdit {{
     background: {recessed}; selection-background-color: {accent}; selection-color: {on_accent};
 }}
 QPushButton[keyboardFocus="true"]:focus, QToolButton[keyboardFocus="true"]:focus,
-QLineEdit[keyboardFocus="true"]:focus {{ border: 2px solid {accent}; }}
-QToolButton[role="nav"][keyboardFocus="true"]:focus {{ border: 2px solid {accent}; }}
+QLineEdit[keyboardFocus="true"]:focus {{ border: 2px solid {accent_outline}; }}
+QToolButton[role="nav"][keyboardFocus="true"]:focus {{ border: 2px solid {accent_outline}; }}
 QScrollArea {{ background: transparent; border: none; }}
 QScrollBar:vertical {{ background: transparent; width: 8px; }}
-QScrollBar::handle:vertical {{ background: rgba(255,255,255,40); min-height: 20px; border-radius: 4px; }}
-QScrollBar::handle:vertical:hover {{ background: rgba(255,255,255,82); }}
+QScrollBar::handle:vertical {{ background: {scroll_handle}; min-height: 20px; border-radius: 4px; }}
+QScrollBar::handle:vertical:hover {{ background: {scroll_handle_hover}; }}
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
 QFrame#homeTileSurface {{
     background: {home_tile}; border: 2px solid transparent;
-    border-top-color: rgba(255,255,255,10); border-radius: {radius_panel}px;
+    border-top-color: {home_tile_edge}; border-radius: {radius_panel}px;
 }}
 QFrame#homeTileSurface[primary="true"] {{
     background: qradialgradient(cx:0.12, cy:0.16, fx:0.12, fy:0.16, radius:0.58,
-                                stop:0 #26221c, stop:1 {home_tile});
-    border-top-color: rgba(242,179,91,32);
+                                stop:0 {home_tile_warm}, stop:1 {home_tile});
+    border-top-color: {home_tile_warm_edge};
 }}
 QFrame#homeTileSurface[active="true"] {{
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {surface_2}, stop:1 #202020);
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {surface_2}, stop:1 {home_tile_active_end});
     border-top-color: {highlight_strong};
 }}
 QFrame#homeTileSurface[primary="true"][active="true"] {{
     background: qradialgradient(cx:0.12, cy:0.16, fx:0.12, fy:0.16, radius:0.64,
-                                stop:0 #3b3020, stop:1 #202020);
-    border-top-color: rgba(242,179,91,85);
+                                stop:0 {home_tile_active_warm}, stop:1 {home_tile_active_end});
+    border-top-color: {home_tile_active_warm_edge};
 }}
-QFrame#homeTileSurface[focused="true"] {{ border-color: {accent}; }}
-QLabel[role="homeGlyph"] {{ background: #222222; border-radius: 8px; }}
+QFrame#homeTileSurface[focused="true"] {{ border-color: {accent_outline}; }}
+QLabel[role="homeGlyph"] {{ background: {home_glyph}; border-radius: 8px; }}
 QLabel[role="homeGlyph"][primary="true"] {{ background: {accent}; }}
-QLabel[role="homeArrow"] {{ color: #424242; font-size: {font_lg}px; }}
+QLabel[role="homeArrow"] {{ color: {home_arrow}; font-size: {font_lg}px; }}
 QLabel[role="homeArrow"][active="true"] {{ color: {text_primary}; }}
-QLabel[role="homeArrow"][primary="true"][active="true"] {{ color: {accent}; }}
+QLabel[role="homeArrow"][primary="true"][active="true"] {{ color: {accent_text}; }}
 QLabel[role="tileTitle"] {{ font-size: {font_lg}px; font-weight: 600; }}
 QPushButton[role="materialPurpose"] {{
     min-height: {purpose_content}px; padding: 0 12px; background: transparent; color: {text_secondary};
@@ -189,9 +283,9 @@ QPushButton[role="materialPurpose"] {{
 }}
 QPushButton[role="materialPurpose"]:hover {{ color: {text_primary}; }}
 QPushButton[role="materialPurpose"]:checked {{
-    border-bottom-color: {accent}; color: {text_primary}; font-weight: 600;
+    border-bottom-color: {accent_outline}; color: {text_primary}; font-weight: 600;
 }}
-QPushButton[role="materialPurpose"][keyboardFocus="true"]:focus {{ border: 2px solid {accent}; }}
+QPushButton[role="materialPurpose"][keyboardFocus="true"]:focus {{ border: 2px solid {accent_outline}; }}
 QPushButton[role="materialFilter"] {{
     background: transparent; color: {text_secondary}; padding: 0 8px;
     min-height: 26px; border-top-color: transparent;
@@ -202,14 +296,14 @@ QPushButton[role="materialFilter"]:hover {{
 QPushButton[role="materialFilter"]:checked {{
     background: {surface_3}; color: {text_primary};
 }}
-QPushButton[role="materialFilter"][keyboardFocus="true"]:focus {{ border: 2px solid {accent}; }}
+QPushButton[role="materialFilter"][keyboardFocus="true"]:focus {{ border: 2px solid {accent_outline}; }}
 QMenu, QComboBox QAbstractItemView {{
     font-family: "Microsoft YaHei UI", "Segoe UI Variable Text", "Segoe UI";
     font-size: {font_md}px; font-weight: normal;
-    background: {surface_1}; border: 1px solid rgba(255, 255, 255, 26); padding: 4px;
+    background: {surface_1}; border: 1px solid {menu_border}; padding: 4px;
 }}
 QComboBox QAbstractItemView {{
-    selection-background-color: {accent_subtle}; selection-color: {accent};
+    selection-background-color: {accent_subtle}; selection-color: {accent_text};
 }}
 QComboBox QAbstractItemView::item {{
     min-height: 30px; padding: 4px 10px; border-radius: 5px; color: {text_primary};
@@ -220,17 +314,17 @@ QMenu::item {{
 }}
 QComboBox QAbstractItemView::item:hover, QComboBox QAbstractItemView::item:selected,
 QMenu::item:selected {{
-    background: rgba(242, 179, 91, 42); color: {accent};
+    background: {accent_selection}; color: {accent_text};
 }}
 QComboBox QAbstractItemView::item:disabled, QMenu::item:disabled {{
     color: {text_tertiary}; background: transparent;
 }}
 QMenu::separator {{
-    height: 1px; background: rgba(255, 255, 255, 18); margin: 4px 8px;
+    height: 1px; background: {menu_separator}; margin: 4px 8px;
 }}
-QComboBox[currentStep="true"] {{ border: 2px solid {accent}; }}
+QComboBox[currentStep="true"] {{ border: 2px solid {accent_outline}; }}
 QComboBox[keyboardFocus="true"]:focus, QTableView#materialsTable[keyboardFocus="true"]:focus {{
-    border: 2px solid {accent};
+    border: 2px solid {accent_outline};
 }}
 QComboBox {{
     min-height: {sm_content}px; padding: 0 8px; border-radius: {radius_control}px;
@@ -253,10 +347,18 @@ QTableView#materialsTable QHeaderView::section {{
     border-top: 1px solid {highlight_top}; padding: 6px;
 }}
 QLabel#materialPreview {{
-    background: {canvas}; color: {text_secondary}; border-radius: {radius_group}px;
+    background: {canvas}; color: {canvas_text_secondary}; border-radius: {radius_group}px;
 }}
 QFrame#panoramaMode {{ background: {recessed}; border-radius: {radius_control}px; }}
-QFrame#panoramaMode[currentStep="true"] {{ border: 2px solid {accent}; }}
+QPushButton[role="themeChoice"] {{
+    background: transparent; color: {text_secondary}; border: 1px solid transparent;
+    min-height: 28px; padding: 0 10px;
+}}
+QPushButton[role="themeChoice"]:hover {{ background: {surface_card_hover}; color: {text_primary}; }}
+QPushButton[role="themeChoice"]:checked {{
+    background: {accent_subtle}; border-color: {accent_outline}; color: {accent_text}; font-weight: 600;
+}}
+QFrame#panoramaMode[currentStep="true"] {{ border: 2px solid {accent_outline}; }}
 QPushButton[role="panoramaMode"] {{
     background: transparent; color: {text_secondary}; padding: 0 6px;
     border-top-color: transparent;
@@ -297,21 +399,21 @@ QDoubleSpinBox[role="panoramaValue"] {{
     border-radius: {radius_control}px; border: 0; padding: 2px 6px;
 }}
 QDoubleSpinBox[role="panoramaValue"][keyboardFocus="true"]:focus {{
-    border: 2px solid {accent}; padding: 0 4px;
+    border: 2px solid {accent_outline}; padding: 0 4px;
 }}
 QSlider[role="panoramaParameter"][keyboardFocus="true"]:focus {{
-    border: 2px solid {accent}; border-radius: {radius_control}px;
+    border: 2px solid {accent_outline}; border-radius: {radius_control}px;
 }}
 QSlider[role="panoramaParameter"]::groove:horizontal {{
     background: {recessed}; height: 5px; border-radius: 2px;
 }}
 QSlider[role="panoramaParameter"]::handle:horizontal {{
-    background: {accent}; width: 11px; margin: -4px 0; border-radius: 5px;
+    background: {accent_outline}; width: 11px; margin: -4px 0; border-radius: 5px;
 }}
 QGraphicsView#meteorImage[keyboardFocus="true"]:focus,
 QTreeWidget#meteorTree[keyboardFocus="true"]:focus,
 QTreeWidget#recoveryTree[keyboardFocus="true"]:focus,
-QSpinBox#meteorValue[keyboardFocus="true"]:focus {{ border: 2px solid {accent}; }}
+QSpinBox#meteorValue[keyboardFocus="true"]:focus {{ border: 2px solid {accent_outline}; }}
 QTreeWidget#meteorTree, QTreeWidget#recoveryTree {{
     border: 2px solid transparent; border-radius: {radius_control}px;
     background: {surface_1}; selection-background-color: {surface_3};
@@ -349,8 +451,8 @@ QDoubleSpinBox[role="numeric"], QLabel[role="numeric"] {{
     font-family: "Cascadia Mono", Consolas;
 }}
 QScrollBar:horizontal {{ background: transparent; height: 8px; }}
-QScrollBar::handle:horizontal {{ background: rgba(255,255,255,40); min-width: 20px; border-radius: 4px; }}
-QScrollBar::handle:horizontal:hover {{ background: rgba(255,255,255,82); }}
+QScrollBar::handle:horizontal {{ background: {scroll_handle}; min-width: 20px; border-radius: 4px; }}
+QScrollBar::handle:horizontal:hover {{ background: {scroll_handle_hover}; }}
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0; }}
 QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{ background: transparent; }}
 QTableWidget#taskHistory {{
@@ -363,7 +465,7 @@ QTableWidget#taskHistory QHeaderView::section, QTreeWidget#recoveryTree QHeaderV
 QTableWidget#taskHistory, QFrame#historyPanel {{ background: {bg_base}; }}
 QPushButton[role="comingSoon"]:disabled {{ min-height: 0; background: {surface_2}; color: {text_tertiary}; border: 0; border-radius: 11px; font-size: {font_xs}px; }}
 QTableWidget#taskHistory::item {{ background: {surface_1}; padding-left: 6px; }}
-QTableWidget#taskHistory[keyboardFocus="true"]:focus {{ border: 2px solid {accent}; }}
+QTableWidget#taskHistory[keyboardFocus="true"]:focus {{ border: 2px solid {accent_outline}; }}
 QLabel[role="taskBadge"] {{
     color: {st_idle}; background: {surface_2}; border-radius: 9px; padding: 3px 6px;
 }}
@@ -379,17 +481,17 @@ QPushButton[role="taskLink"] {{
 }}
 QPushButton[role="taskLink"]:hover {{ background: {surface_2}; }}
 QPushButton[role="taskStop"] {{
-    background: rgba(255,143,143,24); color: {st_err};
+    background: {error_button}; color: {st_err};
     border-top-color: transparent; min-height: 22px; padding: 0 8px;
 }}
-QPushButton[role="taskStop"]:enabled:hover {{ background: rgba(255,143,143,43); }}
+QPushButton[role="taskStop"]:enabled:hover {{ background: {error_button_hover}; }}
 QPushButton[role="taskStop"]:disabled {{ color: {text_secondary}; background: {surface_2}; }}
 QPushButton[headerSecondary="true"] {{ background: transparent; color: {text_secondary}; border-color: transparent; }}
 QPushButton[headerSecondary="true"]:hover {{ background: {surface_2}; color: {text_primary}; }}
-QPushButton[headerSecondary="true"][keyboardFocus="true"]:focus {{ border: 2px solid {accent}; }}
+QPushButton[headerSecondary="true"][keyboardFocus="true"]:focus {{ border: 2px solid {accent_outline}; }}
 QPushButton[role="materialRemove"] {{ margin: 7px 3px; padding: 0 3px; min-height: 0; background: transparent; border-color: transparent; color: {text_secondary}; }}
 QPushButton[role="materialRemove"][rowHover="true"], QPushButton[role="materialRemove"]:hover {{ background: {surface_3}; }}
-QPushButton[role="materialRemove"][keyboardFocus="true"]:focus {{ border-color: {accent}; }}
+QPushButton[role="materialRemove"][keyboardFocus="true"]:focus {{ border-color: {accent_outline}; }}
 QPushButton#materialNext {{ font-size: {font_lg}px; }}
 QPushButton#materialNext, QPushButton#generatePanorama {{ min-height: {action_content}px; max-height: {action_content}px; }}
 QPushButton[role="headerAction"] {{ min-height: {medium_content}px; max-height: {medium_content}px; }}
@@ -408,22 +510,27 @@ QToolTip {{ background: {surface_3}; color: {text_primary}; border: 0; padding: 
 QCheckBox {{ border: 2px solid transparent; border-radius: {radius_control}px; }}
 QPlainTextEdit {{ background: {recessed}; border: 2px solid transparent; border-radius: {radius_control}px; }}
 QCheckBox[keyboardFocus="true"]:focus, QPlainTextEdit[keyboardFocus="true"]:focus,
-QPushButton[role="panoramaMode"][keyboardFocus="true"]:focus {{ border: 2px solid {accent}; }}
+QPushButton[role="panoramaMode"][keyboardFocus="true"]:focus {{ border: 2px solid {accent_outline}; }}
 """
 
 
-def apply_theme(app):
-    """Install the neutral palette and styling on an existing QApplication."""
+def apply_theme(app, mode="dark"):
+    """Apply the selected palette and stylesheet to the QApplication."""
     from .focus import KeyboardFocusFilter, KeyboardFocusStyle
-    app.setStyle(KeyboardFocusStyle())
+
+    mode = "light" if mode == "light" else "dark"
+    TOKENS.update(_LIGHT_TOKENS if mode == "light" else _DARK_TOKENS)
+    app.setProperty("meteorcraftTheme", mode)
+
     if not hasattr(app, "_meteorcraft_focus_filter"):
+        app.setStyle(KeyboardFocusStyle())
         app._meteorcraft_focus_filter = KeyboardFocusFilter(app)
         app.installEventFilter(app._meteorcraft_focus_filter)
-    families = QFontDatabase().families()
-    for family in ("Microsoft YaHei UI", "Segoe UI Variable Text", "Segoe UI"):
-        if family in families:
-            app.setFont(QFont(family))
-            break
+        families = QFontDatabase().families()
+        for family in ("Microsoft YaHei UI", "Segoe UI Variable Text", "Segoe UI"):
+            if family in families:
+                app.setFont(QFont(family))
+                break
 
     palette = app.palette()
     for role, token in (
@@ -436,8 +543,15 @@ def apply_theme(app):
         (QPalette.ButtonText, "text_primary"),
         (QPalette.Highlight, "accent"),
         (QPalette.HighlightedText, "on_accent"),
+        (QPalette.ToolTipBase, "surface_3"),
+        (QPalette.ToolTipText, "text_primary"),
+        (QPalette.PlaceholderText, "text_tertiary"),
+        (QPalette.Link, "st_run"),
+        (QPalette.LinkVisited, "st_rev"),
     ):
         palette.setColor(role, QColor(TOKENS[token]))
+    for role in (QPalette.WindowText, QPalette.Text, QPalette.ButtonText):
+        palette.setColor(QPalette.Disabled, role, QColor(TOKENS["text_tertiary"]))
     app.setPalette(palette)
     app.setStyleSheet(STYLE.format(
         purpose_content=TOKENS["toolbar_height"] - 6, nav_content=TOKENS["toolbar_height"] - 4,

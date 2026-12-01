@@ -5,7 +5,7 @@ from math import isfinite
 from pathlib import PureWindowsPath
 
 from PyQt5.QtCore import QEvent, QSignalBlocker, QTimer, Qt, pyqtSignal
-from PyQt5.QtGui import QColor, QKeySequence, QPen, QPolygonF, QTransform
+from PyQt5.QtGui import QBrush, QColor, QKeySequence, QPen, QPolygonF, QTransform
 from PyQt5.QtWidgets import (
     QAbstractItemView, QButtonGroup, QComboBox, QDialog, QGraphicsDropShadowEffect, QGridLayout, QHBoxLayout, QPushButton,
     QShortcut, QSizePolicy, QSpinBox, QStackedWidget, QTreeWidget, QTreeWidgetItem,
@@ -18,7 +18,7 @@ from .manual import ManualDialog, manual_outline, scene_point, source_point
 from .materials import _record, _text, detail_group
 from .panorama import ImageView, PanoramaCanvas, ResetLabel
 from .theme import TOKENS
-from .widgets import frame, glyph_pixmap, label, scroll_area
+from .widgets import bind_glyph, frame, label, scroll_area
 
 
 VIEWS = {
@@ -155,6 +155,18 @@ def _shade(widget, tone):
     widget.style().polish(widget)
 
 
+class _StatusTreeItem(QTreeWidgetItem):
+    def __init__(self, parent, text, key, tone):
+        self._tone = tone
+        super().__init__(parent, [text])
+        self.setData(0, Qt.UserRole, key)
+
+    def data(self, column, role):
+        if column == 0 and role == Qt.ForegroundRole:
+            return QBrush(QColor(TOKENS[self._tone]))
+        return super().data(column, role)
+
+
 class MeteorImageView(ImageView):
     source_clicked = pyqtSignal(list)
     """Draw source-coordinate selections over the real downsampled preview."""
@@ -199,8 +211,8 @@ class MeteorImageView(ImageView):
                 continue
             points = QPolygonF([scene_point(self, point) for point in polygon])
             selected_item = candidate.get("id") == selected
-            color = "st_err" if candidate.get("stale") else "accent" if selected_item else (
-                "text_tertiary" if candidate.get("status") == "rejected" else "text_primary"
+            color = "canvas_error" if candidate.get("stale") else "canvas_accent" if selected_item else (
+                "canvas_muted" if candidate.get("status") == "rejected" else "canvas_outline"
             )
             pen = QPen(QColor(TOKENS[color]))
             confirmed = candidate.get("applied") or (candidate.get("stitch") and candidate.get("status") == "accepted")
@@ -216,7 +228,7 @@ class MeteorImageView(ImageView):
         if self._pixmap is None or not self._source_size:
             return
         locations = [scene_point(self, point) for point in points]
-        pen = QPen(QColor(TOKENS["accent"]))
+        pen = QPen(QColor(TOKENS["canvas_accent"]))
         pen.setWidth(2)
         pen.setCosmetic(True)
         for start, end in zip(locations, locations[1:]):
@@ -351,7 +363,7 @@ class MeteorCanvas(QWidget):
         empty_box = _layout(empty, (14, 12, 14, 12))
         empty_box.addStretch()
         icon = label()
-        icon.setPixmap(glyph_pixmap("meteors", 40, "text_tertiary"))
+        bind_glyph(icon, "meteors", 40, "text_tertiary")
         empty_box.addWidget(icon, 0, Qt.AlignHCenter)
         self.placeholder = label(role="muted", wrap=True)
         self.placeholder.setAlignment(Qt.AlignCenter)
@@ -369,11 +381,11 @@ class MeteorCanvas(QWidget):
 
         bottom = frame("meteorZoomBar")
         bottom.setFixedHeight(TOKENS["control_md"])
-        shadow = QGraphicsDropShadowEffect(bottom)
-        shadow.setBlurRadius(12)
-        shadow.setOffset(0, 3)
-        shadow.setColor(QColor(TOKENS["float_shadow"]))
-        bottom.setGraphicsEffect(shadow)
+        self._zoom_shadow = QGraphicsDropShadowEffect(bottom)
+        self._zoom_shadow.setBlurRadius(12)
+        self._zoom_shadow.setOffset(0, 3)
+        self._zoom_shadow.setColor(QColor(TOKENS["float_shadow"]))
+        bottom.setGraphicsEffect(self._zoom_shadow)
         row = QHBoxLayout(bottom)
         row.setContentsMargins(6, 0, 6, 0)
         row.setSpacing(6)
@@ -416,6 +428,11 @@ class MeteorCanvas(QWidget):
 
     def _show_scale(self, value):
         self.scale.setText(f"{value}%" if value else "—")
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.PaletteChange and hasattr(self, "_zoom_shadow"):
+            self._zoom_shadow.setColor(QColor(TOKENS["float_shadow"]))
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -709,9 +726,7 @@ class MeteorPipelineDialog(QDialog):
                     info = _record(frames.get(source_id))
                     status, tone = _status(info, source)
                     name = PureWindowsPath(source.get("path", "")).name or source_id
-                    item = QTreeWidgetItem(self.tree, [f"{name} · {status}"])
-                    item.setData(0, Qt.UserRole, (source_id, ""))
-                    item.setForeground(0, QColor(TOKENS[tone]))
+                    item = _StatusTreeItem(self.tree, f"{name} · {status}", (source_id, ""), tone)
                     item.setToolTip(0, "\n".join(filter(None, (
                         name, status, _text(info.get("error")), _text(info.get("alignment_error")),
                     ))))
@@ -722,9 +737,7 @@ class MeteorPipelineDialog(QDialog):
                             continue
                         state, tone = _candidate_status(candidate)
                         label = f"手动流星 #{int(candidate_id[7:]) + 1}" if candidate_id.startswith("manual:") and candidate_id[7:].isascii() and candidate_id[7:].isdecimal() and len(candidate_id[7:]) < 8 else f"#{number}"
-                        child = QTreeWidgetItem(item, [f"{label} · {state}"])
-                        child.setData(0, Qt.UserRole, (source_id, candidate_id))
-                        child.setForeground(0, QColor(TOKENS[tone]))
+                        child = _StatusTreeItem(item, f"{label} · {state}", (source_id, candidate_id), tone)
                         detail = _text(candidate.get("alignment_error"))
                         child.setToolTip(0, f"亮轨迹候选 #{number} · {state}" + (f"\n{detail}" if detail else ""))
                         self._tree_items[source_id, candidate_id] = child
@@ -734,9 +747,7 @@ class MeteorPipelineDialog(QDialog):
                             continue
                         stale = source_id == stale_manual_source
                         text = f"手工选区 #{index + 1}" + (" · 待重绘" if stale else "")
-                        child = QTreeWidgetItem(item, [text])
-                        child.setData(0, Qt.UserRole, (source_id, candidate_id))
-                        child.setForeground(0, QColor(TOKENS["st_err" if stale else "st_ok"]))
+                        child = _StatusTreeItem(item, text, (source_id, candidate_id), "st_err" if stale else "st_ok")
                         self._tree_items[source_id, candidate_id] = child
                     item.setExpanded(source_id in expanded or source_id == selected[0]
                                      or source_id not in previous_frames and len(sources) == 1)

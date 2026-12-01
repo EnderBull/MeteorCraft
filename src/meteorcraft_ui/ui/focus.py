@@ -14,15 +14,16 @@ class KeyboardFocusFilter(QObject):
         if not isinstance(widget, QWidget):
             return False
         kind = event.type()
-        if (sys.platform == "win32" and kind in (QEvent.Polish, QEvent.Show)
+        if (sys.platform == "win32" and kind in (QEvent.Polish, QEvent.Show, QEvent.ApplicationPaletteChange)
                 and isinstance(widget, QDialog) and widget.isWindow()
                 and not widget.windowFlags() & Qt.FramelessWindowHint):
             if kind == QEvent.Polish:
                 widget.setWindowFlag(Qt.WindowContextHelpButtonHint, False)
-            elif QApplication.platformName() == "windows":
+            elif QApplication.platformName() == "windows" and (kind == QEvent.Show or widget.isVisible()):
                 try:
                     hwnd = ctypes.c_void_p(int(widget.winId()))
-                    dark = ctypes.c_int(1)
+                    theme = QApplication.instance().property("meteorcraftTheme")
+                    dark = ctypes.c_int(theme != "light")
                     for attribute in (20, 19):
                         if ctypes.windll.dwmapi.DwmSetWindowAttribute(
                                 hwnd, attribute, ctypes.byref(dark), ctypes.sizeof(dark)) == 0:
@@ -81,7 +82,7 @@ class KeyboardFocusStyle(QProxyStyle):
                 painter.setOpacity(0.5)
             checked = option.state & (QStyle.State_On | QStyle.State_NoChange)
             edge = "check_edge_hover" if option.state & QStyle.State_MouseOver else "check_edge"
-            painter.setPen(QPen(QColor(TOKENS["accent" if checked else edge]), 1))
+            painter.setPen(QPen(QColor(TOKENS["accent_outline" if checked else edge]), 1))
             painter.setBrush(QColor(TOKENS["accent" if checked else "recessed"]))
             painter.drawRoundedRect(box.adjusted(.5, .5, -.5, -.5), 4, 4)
             if checked:

@@ -34,6 +34,11 @@ class CaptionButton(QAbstractButton):
             self.sync()
         return False
 
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.PaletteChange, QEvent.StyleChange):
+            self.update()
+
     def paintEvent(self, event):
         p = QPainter(self)
         hover = self.native_hover or self.underMouse()
@@ -43,7 +48,7 @@ class CaptionButton(QAbstractButton):
                 p.fillRect(self.rect(), QColor(196, 43, 28, 204 if self.isDown() else 255))
                 color = "#ffffff"
             else:
-                p.fillRect(self.rect(), QColor(255, 255, 255, 10 if self.isDown() else 18))
+                p.fillRect(self.rect(), QColor(TOKENS["caption_press" if self.isDown() else "caption_hover"]))
         p.setPen(QColor(color))
         restored = self.action == "max" and self.owner.isMaximized()
         if self.family:
@@ -53,6 +58,7 @@ class CaptionButton(QAbstractButton):
             glyph = {"min": 0xE921, "max": 0xE923 if restored else 0xE922, "close": 0xE8BB}[self.action]
             p.drawText(self.rect(), Qt.AlignCenter, chr(glyph))
         else:
+            p.save()
             p.translate(self.width() / 2, self.height() / 2)
             if self.action == "min":
                 p.drawLine(-5, 0, 5, 0)
@@ -64,8 +70,9 @@ class CaptionButton(QAbstractButton):
             else:
                 p.drawLine(-4, -4, 4, 4)
                 p.drawLine(-4, 4, 4, -4)
+            p.restore()
         if self.hasFocus():
-            p.setPen(QColor(TOKENS["accent"]))
+            p.setPen(QColor(TOKENS["accent_outline"]))
             p.drawRect(self.rect().adjusted(2, 2, -3, -3))
 
 

@@ -103,7 +103,7 @@ class ImageView(QGraphicsView):
         shade.addRect(bounds)
         opening.addRect(keep)
         painter.fillPath(shade.subtracted(opening), QColor(0, 0, 0, 130))
-        pen = QPen(QColor(TOKENS["accent"]))
+        pen = QPen(QColor(TOKENS["canvas_accent"]))
         pen.setCosmetic(True)
         painter.setPen(pen)
         painter.setBrush(Qt.NoBrush)
@@ -117,7 +117,7 @@ class ImageView(QGraphicsView):
             self._roi = None
         if self._pixmap is not None and point is not None:
             size = self._pixmap.boundingRect()
-            pen = QPen(QColor(TOKENS["st_run"]))
+            pen = QPen(QColor(TOKENS["canvas_run"]))
             pen.setWidth(2)
             pen.setCosmetic(True)
             if isinstance(region, (list, tuple)) and len(region) == 4:
@@ -139,7 +139,7 @@ class ImageView(QGraphicsView):
         if self._pixmap is not None and point is not None:
             rect = self._pixmap.boundingRect()
             x, y = .5 + point[0] * (rect.width() - 1), .5 + point[1] * (rect.height() - 1)
-            pen = QPen(QColor(TOKENS["accent"]))
+            pen = QPen(QColor(TOKENS["canvas_accent"]))
             pen.setCosmetic(True)
             self._mask_marker = self.scene().addEllipse(x - radius, y - radius, 2 * radius, 2 * radius, pen)
 
@@ -150,7 +150,7 @@ class ImageView(QGraphicsView):
             self._guide = None
         if self._pixmap is not None and visible:
             size = self._pixmap.boundingRect()
-            pen = QPen(QColor(TOKENS["text_secondary"]))
+            pen = QPen(QColor(TOKENS["canvas_guide"]))
             pen.setStyle(Qt.DashLine)
             pen.setCosmetic(True)
             self._guide = self.scene().addLine(0, size.center().y(), size.width(), size.center().y(), pen)

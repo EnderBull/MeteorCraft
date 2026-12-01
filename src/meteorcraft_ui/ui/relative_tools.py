@@ -54,7 +54,7 @@ class PointView(ImageView):
         for marker in self.markers:
             scene.removeItem(marker)
         self.markers.clear()
-        color = QtGui.QColor(TOKENS["accent"])
+        color = QtGui.QColor(TOKENS["canvas_accent"])
         pen = QtGui.QPen(color)
         for index, point in enumerate(points, 1):
             position = scene_point(self, point)

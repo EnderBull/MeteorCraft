@@ -7,6 +7,7 @@ from PyQt5 import QtCore, QtGui, QtWidgets
 
 from .application.processing_tasks import ProcessingThread
 from .ui.settings import CleanupDialog
+from .ui.appearance import change_theme
 from .ui.theme import TOKENS
 from .ui.widgets import frame, label
 
@@ -72,6 +73,7 @@ class SettingsController(QtCore.QObject):
         self.window.settings_requested.connect(self.refresh)
         self.window.settings_project_busy_changed.connect(self._project_busy_changed)
         self.page.save_requested.connect(self.save)
+        self.page.theme_requested.connect(self._change_theme)
         self.page.usage_requested.connect(self.usage)
         self.page.cleanup_requested.connect(self.cleanup)
         self.page.directory_requested.connect(self.open_directory)
@@ -81,6 +83,14 @@ class SettingsController(QtCore.QObject):
     @property
     def running(self):
         return self._worker is not None or self._confirmation_open
+
+    def _change_theme(self, mode):
+        try:
+            change_theme(self.window, mode)
+        except (OSError, ValueError) as error:
+            current = QtWidgets.QApplication.instance().property("meteorcraftTheme")
+            self.page.theme_choices[current].setChecked(True)
+            self.page.set_message(str(error))
 
     def _service(self):
         if self.backend is None:
