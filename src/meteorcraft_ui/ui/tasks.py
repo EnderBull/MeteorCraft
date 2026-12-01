@@ -8,7 +8,7 @@ from PyQt5.QtWidgets import (
 )
 
 from .theme import TOKENS
-from .widgets import frame, glyph_pixmap, label
+from .widgets import bind_glyph, frame, label
 
 
 TASK_STATES = {
@@ -136,7 +136,7 @@ class TasksPage(QWidget):
         empty_layout = QVBoxLayout(self.empty_space)
         empty_layout.addStretch()
         icon = label()
-        icon.setPixmap(glyph_pixmap("info", 40, "text_tertiary"))
+        bind_glyph(icon, "info", 40, "text_tertiary")
         empty_layout.addWidget(icon, 0, Qt.AlignCenter)
         empty_layout.addWidget(self.empty, 0, Qt.AlignCenter)
         empty_layout.addStretch()

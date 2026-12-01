@@ -19,7 +19,7 @@ from .settings import SettingsPage
 from .tasks import TasksPage
 from .task_progress import TaskProgress
 from .widgets import (
-    BRAND_ASSET, HomeBackdrop, HomeTile, NavigationButton, ProjectTitle, brand_pixmap, frame, glyph_pixmap, label,
+    BRAND_ASSET, HomeBackdrop, HomeTile, NavigationButton, ProjectTitle, bind_glyph, brand_pixmap, frame, label,
 )
 
 
@@ -554,7 +554,7 @@ class MainWindow(QMainWindow):
             button.setText(title)
             button.setAccessibleName(title)
             button.setToolTip(title)
-            button.setIcon(QIcon(glyph_pixmap(key, 20)))
+            bind_glyph(button, key, 20)
             button.setIconSize(QSize(20, 20))
             button.setFocusPolicy(Qt.StrongFocus)
             button.setFixedHeight(TOKENS["toolbar_height"])

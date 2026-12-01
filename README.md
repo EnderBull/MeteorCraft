@@ -6,7 +6,7 @@
   <strong>English</strong> · <a href="./README.zh-CN.md">简体中文</a>
 </p>
 
-MeteorCraft is a Windows desktop application for nightscape and astrophotographers. In a pure neutral-grey dark workspace, you can stitch Milky Way panoramas, align meteors captured across different frames onto the same sky, and export the panorama base, transparent meteor layer, and final composite separately. Original files remain strictly read-only, and the entire workflow runs locally offline.
+MeteorCraft is a Windows desktop application for nightscape and astrophotographers. You can stitch Milky Way panoramas, align meteors captured across different frames onto the same sky, and export the panorama base, transparent meteor layer, and final composite separately. The workspace defaults to dark mode. Select a light theme under Settings and Help → Appearance → Theme. Original files remain strictly read-only, and the entire workflow runs locally offline.
 
 ## Showcase
 

@@ -16,7 +16,7 @@ from PyQt5.QtWidgets import (
 
 from .import_dialog import ImportMaterialsDialog
 from .theme import TOKENS
-from .widgets import frame, glyph_pixmap, label, scroll_area
+from .widgets import bind_glyph, frame, glyph_pixmap, label, scroll_area
 
 
 PURPOSES = {"base": "底图照片", "meteor": "流星照片", "unknown": "用途待确认"}
@@ -159,7 +159,7 @@ class MaterialThumbnailDelegate(QStyledItemDelegate):
         if option.state & QStyle.State_Selected:
             stripe = option.rect.adjusted(0, 2, 0, -2)
             stripe.setWidth(2)
-            painter.fillRect(stripe, QColor(TOKENS["accent"]))
+            painter.fillRect(stripe, QColor(TOKENS["accent_outline"]))
 
 
 class MaterialsModel(QAbstractTableModel):
@@ -168,16 +168,16 @@ class MaterialsModel(QAbstractTableModel):
     HEADERS = ("缩略图", "文件名", "参与", "类型", "定位", "位深", "问题", "操作")
     THUMBNAIL, NAME, PARTICIPATION, ROLE, LOCATION, DEPTH, PROBLEM, REMOVE = range(len(HEADERS))
 
-    def __init__(self, placeholder, parent=None):
+    def __init__(self, parent=None):
         super().__init__(parent)
         self.rows = []
         self.purpose = "base"
         self.busy = False
-        self._placeholder = placeholder
         self._thumbnails = OrderedDict()
         self._thumbnail_errors = OrderedDict()
         self._thumbnail_pending = None
         self.thumbnail_capacity = 128
+        self.refresh_colors()
 
     def set_rows(self, rows, purpose):
         if self.rows == rows and self.purpose == purpose:
@@ -195,6 +195,14 @@ class MaterialsModel(QAbstractTableModel):
                     self.index(0, self.PARTICIPATION),
                     self.index(len(self.rows) - 1, self.PARTICIPATION),
                 )
+
+    def refresh_colors(self):
+        self._placeholder = glyph_pixmap("materials", 20, "text_tertiary")
+        if self.rows:
+            self.dataChanged.emit(
+                self.index(0, self.THUMBNAIL), self.index(len(self.rows) - 1, self.LOCATION),
+                [Qt.DecorationRole, Qt.ForegroundRole],
+            )
 
     def set_thumbnail(self, material, image, error=""):
         if self._thumbnail_pending == material.key:
@@ -761,7 +769,7 @@ class MaterialsPage(QWidget):
         self.table.setIconSize(QSize(56, 37))
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(44)
-        self.model = MaterialsModel(glyph_pixmap("materials", 20, "text_tertiary"), self)
+        self.model = MaterialsModel(self)
         self.model.enabled_requested.connect(self.enabled_requested.emit)
         self.table.setModel(self.model)
         self.table.setItemDelegateForColumn(self.model.THUMBNAIL, MaterialThumbnailDelegate(self.table))
@@ -796,7 +804,7 @@ class MaterialsPage(QWidget):
         stage.setSpacing(0)
         stage.addStretch(42)
         icon = label()
-        icon.setPixmap(glyph_pixmap("materials", 40, "text_tertiary"))
+        bind_glyph(icon, "materials", 40, "text_tertiary")
         stage.addWidget(icon, 0, Qt.AlignHCenter)
         stage.addSpacing(16)
         self.empty_title = label(role="heading", wrap=True)
@@ -816,6 +824,11 @@ class MaterialsPage(QWidget):
         self.stack.addWidget(self.empty)
         outer.addWidget(self.stack, 1)
         self._refresh()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.PaletteChange and hasattr(self, "model"):
+            self.model.refresh_colors()
 
     def _queue_visible_thumbnails(self):
         if self._active and not self._busy:

@@ -17,6 +17,7 @@ from PyQt5.QtWidgets import QApplication, QDialog, QLabel, QPushButton
 from meteorcraft_ui import __version__
 from meteorcraft_ui.qt_runtime import prepare_qt
 from meteorcraft_ui.settings import SettingsController
+from meteorcraft_ui.ui.appearance import _ThemeFade, saved_theme
 from meteorcraft_ui.ui.theme import apply_theme
 from meteorcraft_ui.ui.widgets import BRAND_ASSET
 from meteorcraft_ui.ui.window import MainWindow
@@ -78,6 +79,34 @@ class SettingsUiTests(unittest.TestCase):
         self.page.save_button.click()
         self.assertEqual(list(preferences), [[{"performance_mode": "custom", "max_workers": 2, "logs_mb": 160}]])
         self.assertEqual(len(saved), 0)
+
+    def test_appearance_choice_fades_and_persists_without_saving_the_project(self):
+        self.window._nav_buttons["settings"].click()
+        owner = QObject()
+        owner.window = self.window
+        SettingsController(owner)
+        saved = QSignalSpy(self.window.save_requested)
+        host = self.window.centralWidget()
+        def sidebar_brightness():
+            return host.grab().toImage().pixelColor(5, 100).red()
+        with TemporaryDirectory() as folder, patch.dict(os.environ, {"METEOR_CONFIG_HOME": folder}):
+            self.assertEqual(saved_theme(), "dark")
+            dark = sidebar_brightness()
+            QTest.mouseClick(self.page.theme_choices["light"], Qt.LeftButton)
+            fade = host.findChild(_ThemeFade)
+            self.assertIsNotNone(fade)
+            fade.animation.pause()
+            fade.animation.setCurrentTime(fade.animation.duration() // 2)
+            halfway = sidebar_brightness()
+            fade.animation.resume()
+            QTest.qWait(fade.animation.duration() + 80)
+            self.assertLess(dark, halfway)
+            self.assertLess(halfway, sidebar_brightness())
+            self.assertEqual(saved_theme(), "light")
+            self.assertEqual(self.window.current_page, "settings")
+            QTest.mouseClick(self.page.theme_choices["dark"], Qt.LeftButton)
+            self.assertEqual(saved_theme(), "dark")
+            self.assertEqual(len(saved), 0)
 
     def test_about_author_credit_and_brand_icon(self):
         self.window._nav_buttons["settings"].click()

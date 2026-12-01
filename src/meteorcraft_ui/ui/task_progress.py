@@ -102,7 +102,6 @@ class TaskProgress(QtCore.QObject):
         super().__init__(window)
         self.progress_card = frame("panel")
         self.progress_card.setParent(window)
-        self.progress_card.setStyleSheet("QFrame#panel { border-top: 1px solid rgba(255, 255, 255, 22); }")
         shadow = QtWidgets.QGraphicsDropShadowEffect(self.progress_card)
         shadow.setOffset(0, 4)
         shadow.setBlurRadius(16)

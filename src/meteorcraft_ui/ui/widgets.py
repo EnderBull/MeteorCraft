@@ -1,9 +1,11 @@
 """Shared Qt Widgets and vector artwork for the workspace."""
 
+from math import ceil
 from pathlib import Path
 
-from PyQt5.QtCore import QByteArray, QEvent, QPointF, QRect, Qt
-from PyQt5.QtGui import QColor, QIcon, QPainter, QPixmap, QRadialGradient
+import numpy as np
+from PyQt5.QtCore import QByteArray, QEvent, QRect, Qt
+from PyQt5.QtGui import QColor, QIcon, QImage, QPainter, QPixmap
 from PyQt5.QtSvg import QSvgRenderer
 from PyQt5.QtWidgets import (
     QAbstractButton, QApplication, QFrame, QGraphicsDropShadowEffect, QHBoxLayout,
@@ -99,15 +101,87 @@ def glyph_pixmap(key, size, token="text_secondary", stroke_width=1.5):
     return pixmap
 
 
+def bind_glyph(widget, key, size, token="text_secondary", stroke_width=1.5):
+    widget._meteorcraft_glyph = (key, size, token, stroke_width)
+    _refresh_glyph(widget)
+
+
+def _refresh_glyph(widget):
+    glyph = getattr(widget, "_meteorcraft_glyph", None)
+    if glyph is None:
+        return
+    pixmap = glyph_pixmap(*glyph)
+    if isinstance(widget, QLabel):
+        widget.setPixmap(pixmap)
+    else:
+        widget.setIcon(QIcon(pixmap))
+
+
+def refresh_glyphs(root):
+    for widget in (root, *root.findChildren(QWidget)):
+        _refresh_glyph(widget)
+
+
+_DITHER_SIZE = 64
+# A fixed, balanced threshold tile breaks up 8-bit bands without visible grain
+# or changes between repaints. Its thresholds stay strictly between 0 and 1.
+_HOME_DITHER = (
+    np.random.default_rng(0).permutation(_DITHER_SIZE ** 2)
+    .reshape(_DITHER_SIZE, _DITHER_SIZE).astype(np.float32) + 0.5
+) / (_DITHER_SIZE ** 2)
+
+
 class HomeBackdrop(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._backdrop_key = None
+        self._backdrop = QPixmap()
+        self.setAttribute(Qt.WA_OpaquePaintEvent)
+
+    @staticmethod
+    def _render_backdrop(width, height, ratio, glow, base):
+        pixel_width, pixel_height = ceil(width * ratio), ceil(height * ratio)
+        radius = max(width, height) * ratio * 0.58
+        x2 = ((np.arange(pixel_width, dtype=np.float32) + 0.5 - width * ratio * 0.5) / radius) ** 2
+        y2 = ((np.arange(pixel_height, dtype=np.float32) + 0.5 - height * ratio * 0.44) / radius) ** 2
+        noise = np.tile(_HOME_DITHER, (1, ceil(pixel_width / _DITHER_SIZE)))[:, :pixel_width]
+        # Combine channels with equal endpoints so neutral themes are rounded once.
+        channels = {}
+        for shift, start, end in zip((16, 8, 0), QColor(glow).getRgb(), QColor(base).getRgb()):
+            channels[start, end] = channels.get((start, end), 0) | (1 << shift)
+        image = QImage(pixel_width, pixel_height, QImage.Format_RGB32)
+        buffer = image.bits()
+        buffer.setsize(image.sizeInBytes())
+        pixels = np.frombuffer(buffer, dtype=np.uint32).reshape(pixel_height, pixel_width)
+
+        for y in range(0, pixel_height, _DITHER_SIZE):
+            rows = slice(y, y + _DITHER_SIZE)
+            distance = y2[rows, None] + x2
+            np.sqrt(distance, out=distance)
+            np.minimum(distance, 1, out=distance)
+            # Smoothstep joins the flat outer background with a zero slope.
+            blend = distance * distance * (3 - 2 * distance)
+            block = pixels[rows]
+            block.fill(0xff000000)
+            for (start, end), mask in channels.items():
+                shade = (start + (end - start) * blend + noise[:len(blend)]).astype(np.uint32)
+                block |= shade * mask
+
+        image.setDevicePixelRatio(ratio)
+        return QPixmap.fromImage(image)
+
     def paintEvent(self, event):
-        gradient = QRadialGradient(
-            QPointF(self.width() * 0.5, self.height() * 0.44), max(self.width(), self.height()) * 0.58,
-        )
-        gradient.setColorAt(0, QColor(TOKENS["bg_home_glow"]))
-        gradient.setColorAt(1, QColor(TOKENS["bg_base"]))
+        key = self.width(), self.height(), self.devicePixelRatioF(), TOKENS["bg_home_glow"], TOKENS["bg_base"]
+        if key != self._backdrop_key:
+            self._backdrop = self._render_backdrop(*key)
+            self._backdrop_key = key
         painter = QPainter(self)
-        painter.fillRect(event.rect(), gradient)
+        painter.drawPixmap(0, 0, self._backdrop)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.PaletteChange, QEvent.StyleChange):
+            self.update()
 
 
 class HomeTile(QAbstractButton):
@@ -139,8 +213,7 @@ class HomeTile(QAbstractButton):
         icon.setProperty("primary", primary)
         icon.setFixedSize(36, 36)
         icon.setAlignment(Qt.AlignCenter)
-        icon.setPixmap(glyph_pixmap(key, self.glyph_size, "on_accent" if primary else "text_primary",
-                                    2.2 if primary else 1.8))
+        bind_glyph(icon, key, self.glyph_size, "on_accent" if primary else "text_primary", 2.2 if primary else 1.8)
         icon_row.addWidget(icon)
         icon_row.addStretch()
         self._arrow = label("→", "homeArrow")
@@ -154,12 +227,9 @@ class HomeTile(QAbstractButton):
         card_layout.addWidget(label(title, "tileTitle"))
         card_layout.addWidget(label(description, "caption"))
 
-        shadow = QGraphicsDropShadowEffect(self)
-        shadow.setBlurRadius(6)
-        shadow.setOffset(0, 2)
-        shadow.setColor(QColor(0, 0, 0, 51))
-        self.setGraphicsEffect(shadow)
-        self._shadow = shadow
+        self._shadow = QGraphicsDropShadowEffect(self)
+        self._update_shadow()
+        self.setGraphicsEffect(self._shadow)
 
     def paintEvent(self, event):
         # The child frame renders the card. QAbstractButton handles interaction.
@@ -191,9 +261,18 @@ class HomeTile(QAbstractButton):
             widget.style().unpolish(widget)
             widget.style().polish(widget)
             widget.update()
+        self._update_shadow()
+
+    def _update_shadow(self):
+        active = self._card.property("active")
         self._shadow.setBlurRadius(32 if active else 6)
         self._shadow.setOffset(0, 12 if active else 2)
-        self._shadow.setColor(QColor(0, 0, 0, 153 if active else 51))
+        self._shadow.setColor(QColor(TOKENS["tile_shadow_active" if active else "tile_shadow"]))
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.PaletteChange, QEvent.StyleChange) and hasattr(self, "_shadow"):
+            self._update_shadow()
 
     def event(self, event):
         if event.type() == QEvent.DynamicPropertyChange and event.propertyName() == b"keyboardFocus":

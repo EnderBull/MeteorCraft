@@ -120,7 +120,7 @@ class ManualDialog(QDialog):
             return
         for point in self.polygons[index]:
             handle = self.image.scene().addEllipse(
-                -4, -4, 8, 8, QPen(QColor(TOKENS["accent"])), QColor(TOKENS["canvas"]),
+                -4, -4, 8, 8, QPen(QColor(TOKENS["canvas_accent"])), QColor(TOKENS["canvas"]),
             )
             handle.setPos(scene_point(self.image, point))
             handle.setFlag(handle.ItemIgnoresTransformations)

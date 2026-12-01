@@ -4,7 +4,7 @@ from PyQt5 import QtCore, QtGui, QtWidgets
 from ..application.panorama import PROJECTION_LABELS
 from .panorama import ImageView
 from .theme import TOKENS
-from .widgets import WrappedLabel, frame, glyph_pixmap, label
+from .widgets import WrappedLabel, bind_glyph, frame, label
 
 
 class _StatusLabel(WrappedLabel):
@@ -57,9 +57,10 @@ class PanoramaPreviewView(ImageView):
         empty = QtWidgets.QVBoxLayout(self.viewport())
         empty.addStretch()
         self.empty_icon = label()
-        self.empty_icon.setPixmap(glyph_pixmap("panorama", 40, "text_tertiary"))
+        bind_glyph(self.empty_icon, "panorama", 40, "canvas_muted")
         empty.addWidget(self.empty_icon, 0, QtCore.Qt.AlignHCenter)
         self.empty_message = label("生成底图预览后在此显示", "muted")
+        self.empty_message.setProperty("canvasCaption", True)
         empty.addWidget(self.empty_message, 0, QtCore.Qt.AlignHCenter)
         empty.addStretch()
         for widget in (self.empty_icon, self.empty_message):
