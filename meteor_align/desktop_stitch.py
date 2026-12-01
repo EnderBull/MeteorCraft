@@ -642,10 +642,12 @@ def _fit_local_chart(native, centered, sizes, footprint, projection, *, horizont
     poles = ()
     if periodic:
         w, h = _EQ_SIZE
-        _, poles, _ = _source_coordinates(native, centered, sizes,
-                                          [((w - 1) / 2, y) for y in (-.5, h - .5)])
-        if projection == 1 and len(poles):
-            raise _ProjectionLimit('圆柱投影无法完整展开极点，可选择等距柱状展开或墨卡托取景。')
+        pole_points = [((w - 1) / 2, y) for y in (-.5, h - .5)]
+        if projection == 1:
+            if _contained(native, centered, sizes, pole_points):
+                raise _ProjectionLimit('圆柱投影无法完整展开极点，可选择等距柱状展开或墨卡托取景。')
+        elif sizes is not None:
+            _, poles, _ = _source_coordinates(native, centered, sizes, pole_points)
     if projection == 5:
         limited = _limited_mercator(native, centered, horizontal, pitch - vertical / 2,
                                     pitch + vertical / 2, poles)

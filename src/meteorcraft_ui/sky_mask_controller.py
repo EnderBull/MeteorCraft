@@ -10,6 +10,8 @@ from .ui.task_progress import TaskProgress
 
 
 def _mask_key(token, base):
+    if not base:
+        return (token, None)
     from meteor_align.target_sky import mask_identity
     return (token, *mask_identity(base, automatic=True))
 

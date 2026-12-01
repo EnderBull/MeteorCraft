@@ -3,13 +3,13 @@ from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import imagecodecs
 import numpy as np
 from PIL import Image
 import tifffile
 
 from .display_color import tiff_color_options
 from .image_input import associated_alpha, normalize, validate_page
+from .imagecodecs_runtime import require_codec
 from .stitch_stars import check
 
 
@@ -210,8 +210,9 @@ def prepare_base(path, output, size, work, cancelled):
         rows = strip_rows(page.shape[1::-1], size)
         xres, yres = page.tags.get("XResolution"), page.tags.get("YResolution")
         resolution = (xres.value, yres.value) if xres and yres else None
+        lzw_encode = require_codec("LZW").lzw_encode
         with mapped_pixels(path, page, work) as pixels:
-            strips = (imagecodecs.lzw_encode(band) for band in
+            strips = (lzw_encode(band) for band in
                       bands(pixels, size, rows, cancelled, associated=associated_alpha(page)))
             tifffile.imwrite(output, strips,
                              shape=(size[1], size[0], 4), dtype=np.uint16, rowsperstrip=rows,
