@@ -8,10 +8,10 @@ import math
 from time import perf_counter
 import threading
 
-import imagecodecs
 import numpy as np
 
 from .discrete_gpu import discrete_devices
+from .imagecodecs_runtime import require_codec
 from . import storage
 
 
@@ -99,6 +99,7 @@ class OpenCLTransform:
         self.kernel = self._create("Kernel", "Kernel", [Ptr, ct.c_char_p], program, b"transform")
         nodes = np.floor(np.linspace(0, 65535, 33) + 0.5).astype(np.uint16)
         lattice = np.stack(np.meshgrid(nodes, nodes, nodes, indexing="ij"), axis=-1)
+        imagecodecs = require_codec("CMS")
         table = imagecodecs.cms_transform(lattice, source, target, colorspace="RGB", outcolorspace="RGB",
                                           outdtype="uint16", intent=1, flags=imagecodecs.CMS.FLAGS.NOOPTIMIZE)
         table[-1, -1, -1] = 65535  # LittleCMS white endpoint correction
@@ -171,7 +172,7 @@ def _assessment(candidate, source, target, cpu):
     # The built-in target ICC creation timestamp changes between exports.
     fingerprint = hashlib.sha256(b"|".join((
         b"v1", candidate.identity.encode(), candidate.name.encode(), candidate.driver.encode(),
-        imagecodecs.cms_version().encode(), source, target[:24] + target[36:], _KERNEL))).hexdigest()
+        require_codec("CMS").cms_version().encode(), source, target[:24] + target[36:], _KERNEL))).hexdigest()
     path = None
     try:
         directory = storage.cache_subdirectory(storage.cache_root(), "gpu-color-calibration")
@@ -217,7 +218,7 @@ def select_converter(pixel_count, source, target, cpu, *, used=None):
         minimum = _WARM_PIXELS if _device is not None else _COLD_PIXELS
         if _unavailable or pixel_count < minimum:
             return cpu
-    if hashlib.sha256(source).hexdigest() != _SOURCE_HASH or imagecodecs.cms_version() != "lcms2 2.17.0":
+    if hashlib.sha256(source).hexdigest() != _SOURCE_HASH or require_codec("CMS").cms_version() != "lcms2 2.17.0":
         return cpu
 
     skip_gpu = False

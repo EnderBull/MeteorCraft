@@ -8,6 +8,7 @@ import numpy as np
 import tifffile
 from PIL import ImageCms
 
+from .imagecodecs_runtime import require_codec
 from .meteor_background import linear_to_srgb
 
 
@@ -91,7 +92,7 @@ def display_pixels(pixels, linear, profile=None):
     if profile:
         source = ImageCms.ImageCmsProfile(io.BytesIO(profile))
         if ImageCms.getProfileDescription(source).strip() == 'Adobe RGB (1998)':
-            import imagecodecs
+            imagecodecs = require_codec('CMS')
             target = ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes()
             display = np.empty(pixels.shape, dtype=np.uint8)
             display[..., :3] = imagecodecs.cms_transform(

@@ -8,8 +8,6 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from . import desktop_stitch as stitch
-
 
 def _identity(record):
     return [record["image_signature"], record["stitch_geometry"]]
@@ -96,6 +94,7 @@ def load_mask(project, *, formal=False):
 
 
 def coordinates(composition, size):
+    from . import desktop_stitch as stitch
     from .desktop_framing import unpack
     _, local = unpack(composition)
     if local:

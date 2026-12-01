@@ -410,10 +410,14 @@ def _panorama_fields(line):
     return tuple(int(fields[key]) for key in (b'f', b'w', b'h')) + (float(fields[b'v']),)
 
 
+class _ProjectionLimit(ValueError):
+    """The current projection cannot contain the solved footprint."""
+
+
 def _projected_bounds(native, pto, footprint):
     projected = native.transform(pto, footprint)
     if not np.isfinite(projected).all() or np.any((projected == -1).all(axis=1)):
-        raise ValueError('所选投影无法完整显示全部原片。请选择其他投影。')
+        raise _ProjectionLimit('所选投影无法完整显示全部原片。请选择其他投影。')
     return projected.min(axis=0), projected.max(axis=0)
 
 
@@ -474,24 +478,45 @@ def _field_from_radius(projection, radius):
 
 def _local_layout(native, equi, sizes, footprint, requested):
     horizontal, vertical, yaw, pitch = _coverage(native, equi, footprint)
-    selection = select_projection(horizontal, vertical, override=requested)
-    projection = selection['hugin_projection']
+    is_auto = requested in (None, 'auto')
+    selection = select_projection(horizontal, vertical, override=None if is_auto else requested)
+    primary = selection['projection']
+    candidates = [primary]
+    if is_auto:
+        candidates.extend(name for name in ('stereographic', 'cylindrical', 'equirectangular')
+                          if name != primary)
     centered = native.modify('local-yaw', equi, f'--rotate={-yaw:.10f},0,0')
-    if projection in (0, 4, 6):
-        centered = native.modify('local-pitch', centered, f'--rotate=0,{-pitch:.10f},0')
+    pitched = None
+    for name in candidates:
+        projection = HUGIN_PROJECTIONS[name]
+        source = centered
+        if projection in (0, 4, 6):
+            if pitched is None:
+                pitched = native.modify('local-pitch', centered, f'--rotate=0,{-pitch:.10f},0')
+            source = pitched
+        try:
+            return _fit_local_chart(native, source, sizes, footprint, projection), name
+        except _ProjectionLimit:
+            if not is_auto:
+                raise
+    raise ValueError('自动尝试的投影均无法完整容纳原片。请手动选择其他投影或调整参与拼接的原片。')
+
+
+def _fit_local_chart(native, centered, sizes, footprint, projection):
     periodic = projection in (1, 2, 5)
     field_max = {0: 179., 4: 359., 6: 179.}.get(projection, 360.)
-    if projection in (0, 4, 5, 6):
-        # A back point or pole inside a photograph can be missed by perimeter samples.
-        width, height = _EQ_SIZE
-        singularities = {
-            0: [(-.5, (height - 1) / 2)],
-            4: [(-.5, (height - 1) / 2)],
-            5: [((width - 1) / 2, y) for y in (-.5, height - .5)],
-            6: [(x, (height - 1) / 2) for x in (width / 4 - .5, width * .75 - .5)],
-        }
-        if _contained(native, centered, sizes, singularities[projection]):
-            raise ValueError('所选投影的奇点位于原片范围内。请选择其他投影。')
+    # A back point or pole inside a photograph can be missed by perimeter samples.
+    width, height = _EQ_SIZE
+    poles = [((width - 1) / 2, y) for y in (-.5, height - .5)]
+    singularities = {
+        0: [(-.5, (height - 1) / 2)],
+        1: poles,
+        4: [(-.5, (height - 1) / 2)],
+        5: poles,
+        6: [(x, (height - 1) / 2) for x in (width / 4 - .5, width * .75 - .5)],
+    }
+    if projection in singularities and _contained(native, centered, sizes, singularities[projection]):
+        raise _ProjectionLimit('所选投影的奇点位于原片范围内。请切换为「等距柱状展开」或其他投影。')
     probe = _canvas(native, 'local-probe', centered, projection, field_max, (_SIDE, _SIDE))
     _, width, height, probe_field = _parameters(probe)
     low, high = _projected_bounds(native, probe, footprint)
@@ -500,25 +525,25 @@ def _local_layout(native, equi, sizes, footprint, requested):
     reference = _field_radius(projection, probe_field / 2)
     field = min(field_max, _field_from_radius(projection, reference * extent / (_SIDE - 2 * _MARGIN)))
     if field <= .01:
-        raise ValueError('照片覆盖范围过小，无法生成预览。')
+        raise _ProjectionLimit('照片覆盖范围过小，无法生成预览。')
     if not periodic and field >= field_max:
         implied_x = np.maximum(center - low, high - center)[0]
         if implied_x >= _SIDE / 2 - 1:
-            raise ValueError('所选投影无法完整容纳原片的横向范围。请选择其他投影。')
+            raise _ProjectionLimit('所选投影无法完整容纳原片的横向范围。请选择其他投影。')
     # The translation from the crop window into the centered chart is retained in PTO.
     scale = reference / _field_radius(projection, field / 2)
     chart_height = math.ceil(2 * (max(center[1] - low[1], high[1] - center[1]) * scale + _MARGIN))
     if projection == 2:
         chart_height = min(chart_height, math.ceil(180 * _SIDE / field))
     if chart_height > _SIDE * 8:
-        raise ValueError('所选投影产生的拉伸过大。请选择其他投影。')
+        raise _ProjectionLimit('所选投影产生的拉伸过大。请选择其他投影。')
     chart = _canvas(native, 'local-chart', centered, projection, field, (_SIDE, chart_height))
     _, width, height, actual_field = _parameters(chart)
     low, high = _projected_bounds(native, chart, footprint)
     wrap = periodic and actual_field == 360.
     extends = (low + .5 < -1) | (high + .5 > np.asarray((width, height)) + 1)
     if extends.any():
-        raise ValueError('所选投影无法在有限画布内保留全部原片。请选择其他投影。')
+        raise _ProjectionLimit('所选投影无法在有限画布内保留全部原片。请选择其他投影。')
     left, top = np.maximum(0, np.floor(low + .5 - _MARGIN)).astype(int)
     right, bottom = np.minimum((width, height), np.ceil(high + .5 + _MARGIN)).astype(int)
     if wrap:
@@ -527,7 +552,7 @@ def _local_layout(native, equi, sizes, footprint, requested):
     final = native.modify('render', chart, '--crop=' + ','.join(map(str, crop)))
     if _parameters(final) != (projection, width, height, actual_field):
         raise ValueError('Hugin 修改了最终画布的投影、尺寸或视场。')
-    return _Layout(final, crop, low, high, wrap), selection['projection']
+    return _Layout(final, crop, low, high, wrap)
 
 
 

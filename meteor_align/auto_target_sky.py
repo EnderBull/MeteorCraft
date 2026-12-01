@@ -8,6 +8,7 @@ import tifffile
 
 from meteor_align import sky_segment
 from meteor_align.display_color import display_pixels, is_linear_srgb
+from meteor_align.imagecodecs_runtime import tiff_codec_errors
 from meteor_align.project import signature
 from meteor_align.stitch_meteor import check, geometry
 
@@ -188,7 +189,8 @@ def generate(record, cancelled):
             raise ValueError("采用底图尺寸或颜色通道不支持。")
         if page.dtype not in (np.dtype("uint8"),np.dtype("uint16")):
             raise ValueError("采用底图位深不支持。")
-        pixels = page.asarray()
+        with tiff_codec_errors():
+            pixels = page.asarray()
         tag = page.tags.get(34675)
         icc = tag.value if tag else None
         linear = is_linear_srgb(page)

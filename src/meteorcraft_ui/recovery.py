@@ -1,11 +1,25 @@
 """Schedule verified recovery IO away from the Qt event loop."""
 
+import os
 from pathlib import Path
 
 from PyQt5 import QtCore, QtWidgets
 
 from .application.processing_tasks import ProcessingThread
 from .ui.recovery import RecoveryDialog
+
+
+def _recovery_path_taken(path: Path) -> bool:
+    return os.path.lexists(path) or os.path.lexists(path.with_name(path.stem + "_files"))
+
+
+def _available_recovery_path(source: Path) -> Path:
+    candidate = source.with_name(f"{source.stem}-恢复.json")
+    number = 2
+    while _recovery_path_taken(candidate):
+        candidate = source.with_name(f"{source.stem}-恢复{number}.json")
+        number += 1
+    return candidate
 
 
 class RecoveryController(QtCore.QObject):
@@ -172,16 +186,25 @@ class RecoveryController(QtCore.QObject):
 
     def _choose_destination(self, record):
         source = Path(record["source_path"])
-        suggested = source.with_name(f"{source.stem}-恢复.json")
-        destination, _ = QtWidgets.QFileDialog.getSaveFileName(
-            self.window, "选择新工程保存位置", str(suggested), "MeteorCraft 项目 (*.json)",
-        )
-        if not destination:
-            return
-        destination = Path(destination)
-        if not destination.suffix:
-            destination = destination.with_suffix(".json")
-        self.restore(record["id"], destination)
+        folder = source.parent
+        while True:
+            suggested = _available_recovery_path(folder / source.name)
+            destination, _ = QtWidgets.QFileDialog.getSaveFileName(
+                self.window, "选择新工程保存位置", str(suggested), "MeteorCraft 项目 (*.json)",
+                options=QtWidgets.QFileDialog.DontConfirmOverwrite,
+            )
+            if not destination:
+                return
+            destination = Path(destination)
+            if not destination.suffix:
+                destination = destination.with_suffix(".json")
+            if not _recovery_path_taken(destination):
+                self.restore(record["id"], destination)
+                return
+            QtWidgets.QMessageBox.warning(
+                self.window, "恢复项目", "已有同名项目文件或配套目录。恢复不会覆盖已有内容，请选择其他名称或位置。",
+            )
+            folder = destination.parent
 
     def restore(self, snapshot_id, destination):
         if not self.controller._may_leave():

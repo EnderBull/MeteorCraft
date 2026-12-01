@@ -127,7 +127,6 @@ class SkyMasks(QtCore.QObject):
         self.page.sky_actions.setVisible(failed)
 
     def refresh(self):
-        from meteor_align import target_sky
         project = self.session.project or {}
         meta = project.get("meteorcraft_ui", {})
         base = meta.get("selected_reference") or {}
@@ -141,6 +140,7 @@ class SkyMasks(QtCore.QObject):
         if base.get("flavor") != "desktop_stitch" or not base.get("stitch_geometry"):
             self.status("外部 TIFF 暂不支持自动天空遮罩。" if base.get("flavor") == "external" else "")
             return
+        from meteor_align import target_sky
         mask = meta.get("target_sky_mask")
         if target_sky.matches(project):
             changed = self.checked != (key, mask)
