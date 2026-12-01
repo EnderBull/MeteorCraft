@@ -1,6 +1,7 @@
 """Presentation geometry for a local Hugin stitch, in zero-based pixel centres."""
 from functools import lru_cache
 import json
+import math
 
 import cv2
 import numpy as np
@@ -18,6 +19,14 @@ def raw_chart(composition):
     kind, w, h, field = stitch._panorama_fields(line)
     return dict(kind=kind, center=[(w-1)/2-l, (h-1)/2-t], size=[r-l, b-t],
                 scale=w/(2*stitch._field_radius(kind, field/2)))
+
+
+def allows_wrap_offset(composition):
+    """Only move the cut of an uncropped, fully covered longitude axis."""
+    line, crop, bounds, _, wrap = stitch._composition_parts(composition)
+    kind, width, _, field = stitch._panorama_fields(line)
+    return (wrap and kind in (1, 2, 5) and math.isclose(field, 360., abs_tol=1e-7)
+            and crop[:2] == (0, width) and bounds[0, 0] <= 0 and bounds[1, 0] >= width - 1)
 
 
 @lru_cache(maxsize=12)
@@ -59,7 +68,12 @@ def make_spec(composition, base_native, points, values):
     from scipy.spatial.transform import Rotation
     from .stitch_meteor import chart_pixels, chart_rays
     base = raw_chart(composition)
-    pose = Rotation.from_euler("YXZ", [values[k] for k in ("yaw","pitch","roll")], degrees=True).as_matrix()
+    angles = [values[k] for k in ("yaw","pitch","roll")]
+    if values.get("wrap_offset"):
+        if not allows_wrap_offset(composition):
+            raise ValueError("水平展开起点仅适用于左右相连的画布。")
+        angles[0] -= values["wrap_offset"]
+    pose = Rotation.from_euler("YXZ", angles, degrees=True).as_matrix()
     target = {**base, "pose": pose.tolist()}
     projected = chart_pixels(chart_rays(points, base), target)
     if not np.isfinite(projected).all():

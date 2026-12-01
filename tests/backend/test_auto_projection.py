@@ -11,6 +11,41 @@ from meteor_align.review_geometry import canvas_for
 
 
 class AutoProjectionTests(unittest.TestCase):
+    def test_mercator_trims_only_unrepresentable_ends(self):
+        from meteor_align.desktop_stitch import _mercator_limits, mercator_notice
+
+        for field, south, north in ((75, -12, 28), (360, -65, 87), (180, 78, 88)):
+            self.assertEqual(_mercator_limits(field, south, north, ()), (south, north))
+        cap = 85.05112878
+        for south, north, poles, expected in (
+                (-42, 90, (0,), (-42, cap)),
+                (-90, 37, (1,), (-cap, 37)),
+                (-90, 90, (0, 1), (-cap, cap))):
+            np.testing.assert_allclose(_mercator_limits(360, south, north, poles), expected)
+        low, high = _mercator_limits(360, 83, 90, (0,))
+        self.assertEqual(low, 83)
+        self.assertTrue(cap < high < 90)
+        self.assertEqual(mercator_notice(b'p f5 v360\n'), '')
+        notice = mercator_notice(b'# meteorcraft-mercator-limits -42 90 -42 85.05113\n')
+        self.assertIn('顶部约 4.95°', notice)
+        self.assertNotIn('底部', notice)
+
+    def test_auto_cut_requires_continuity_and_a_broad_coverage_gap(self):
+        from meteor_align import desktop_stitch as stitch
+
+        def cut(covered):
+            hit = np.flatnonzero(covered)
+            with patch.object(stitch, '_source_coordinates',
+                              return_value=(np.zeros(len(hit), dtype=int), hit, None)):
+                return stitch._periodic_cut_offset(None, None, [(600, 400)], 0)
+
+        covered = np.ones((48, 144), dtype=bool)
+        self.assertEqual(cut(covered), 0)
+        covered[18:, 30:42] = False
+        self.assertTrue(75 <= cut(covered) <= 105)
+        covered[:, 87] = False
+        self.assertEqual(cut(covered), 0)
+
     def test_desktop_footprint_centers_the_covered_arc(self):
         from meteor_align.desktop_stitch import _coverage, _EQ_SIZE
 

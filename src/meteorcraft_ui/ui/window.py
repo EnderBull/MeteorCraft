@@ -1,7 +1,7 @@
 """The MeteorCraft home screen and project workspace."""
 
 from pathlib import Path
-from PyQt5.QtCore import QSettings, QSize, Qt, QTimer, pyqtSignal
+from PyQt5.QtCore import QEvent, QSettings, QSize, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QFont, QIcon, QKeySequence
 from PyQt5.QtWidgets import (
     QBoxLayout, QButtonGroup, QGraphicsDropShadowEffect, QHBoxLayout, QMainWindow, QMenu, QPushButton, QShortcut,
@@ -141,6 +141,14 @@ class MainWindow(QMainWindow):
         if getattr(self, "_restore_placement", False):
             self._restore_placement = False
             QTimer.singleShot(0, lambda: self._frame.restore(self._geometry_settings))
+
+    def event(self, event):
+        if event.type() in (QEvent.PaletteChange, QEvent.ApplicationPaletteChange):
+            color = QColor(TOKENS["float_shadow"])
+            for shadow in (getattr(self, "_banner_shadow", None), getattr(self, "_home_shadow", None)):
+                if shadow is not None:
+                    shadow.setColor(color)
+        return super().event(event)
 
     def nativeEvent(self, kind, message):
         frame = getattr(self, "_frame", None)
@@ -375,8 +383,9 @@ class MainWindow(QMainWindow):
         shadow = QGraphicsDropShadowEffect(container)
         shadow.setBlurRadius(24)
         shadow.setOffset(0, 6)
-        shadow.setColor(QColor(0, 0, 0, 96))
+        shadow.setColor(QColor(TOKENS["float_shadow"]))
         container.setGraphicsEffect(shadow)
+        self._banner_shadow = shadow
         row = QHBoxLayout(container)
         row.setContentsMargins(10, 10, 10, 10)
         stripe = QWidget()
@@ -407,8 +416,9 @@ class MainWindow(QMainWindow):
         shadow = QGraphicsDropShadowEffect(icon)
         shadow.setBlurRadius(24)
         shadow.setOffset(0, 10)
-        shadow.setColor(QColor(0, 0, 0, 110))
+        shadow.setColor(QColor(TOKENS["float_shadow"]))
         icon.setGraphicsEffect(shadow)
+        self._home_shadow = shadow
         layout.addWidget(icon, 0, Qt.AlignHCenter)
         layout.addSpacing(14)
         title = label("MeteorCraft", "display")

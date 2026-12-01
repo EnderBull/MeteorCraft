@@ -188,7 +188,12 @@ def generate(record, cancelled):
             raise ValueError("采用底图尺寸或颜色通道不支持。")
         if page.dtype not in (np.dtype("uint8"),np.dtype("uint16")):
             raise ValueError("采用底图位深不支持。")
-        pixels = page.asarray()
+        external = record.get("flavor") == "external"
+        if external:
+            from .external_tiff import preview_rgba
+            pixels = preview_rgba(path, page, cancelled)
+        else:
+            pixels = page.asarray()
         tag = page.tags.get(34675)
         icc = tag.value if tag else None
         linear = is_linear_srgb(page)
@@ -197,12 +202,30 @@ def generate(record, cancelled):
     valid = pixels[...,3]>0 if pixels.shape[-1]==4 else np.ones(pixels.shape[:2],bool)
     raw = np.ascontiguousarray(pixels[...,:3])
     try:
-        chart,_,_ = geometry(record)
-        rotate = (chart["kind"]==4 and record.get("mode")!="local" and
-                  np.all(np.abs(np.asarray(chart["center"])-np.array(valid.shape[::-1])/2)<np.array(valid.shape[::-1])*.12))
+        if external:
+            from .target_sky import radial_chart
+            chart = radial_chart(record)
+            rotate = False
+            if chart is not None:
+                from .external_tiff import coordinates
+                pitch, offset = coordinates(record["size"], valid.shape[::-1])
+                chart = {**chart, "center": (np.asarray(chart["center"]) - offset) / pitch}
+                # Check actual alpha coverage around the proposed radial views.
+                # A rectangular crop can still have a stereographic projection.
+                angles = np.deg2rad(_ANGLES)
+                directions = np.column_stack((np.cos(angles), np.sin(angles)))
+                ring = chart["center"] + directions * min(valid.shape) * .30
+                ring = np.rint(ring).astype(int)
+                rotate = bool(valid[ring[:, 1], ring[:, 0]].all())
+        else:
+            chart,_,_ = geometry(record)
+            rotate = (chart["kind"]==4 and record.get("mode")!="local" and
+                      np.all(np.abs(np.asarray(chart["center"])-np.array(valid.shape[::-1])/2)<np.array(valid.shape[::-1])*.12))
         probability = _radial(raw,valid,chart,cancelled) if rotate else _whole(raw,valid,cancelled)
         rgb = display_pixels(raw,linear,icc)
         result = _separate(rgb,valid,*probability,cancelled,radial=rotate)
+        if external and tuple(record["size"]) != valid.shape[::-1]:
+            result = _native_masks(path, record["size"], result, cancelled)
     except InterruptedError:
         raise
     except (cv2.error,OSError,RuntimeError,MemoryError) as error:
@@ -211,3 +234,26 @@ def generate(record, cancelled):
     if signature(path)!=stamp:
         raise ValueError("采用底图在计算遮罩期间发生变化。")
     return result
+
+
+def _native_masks(path, size, masks, cancelled):
+    """Return native canvas mattes with the source TIFF's exact clear pixels."""
+    from .external_tiff import coordinates, mapped_pixels
+    from .storage import cache_dir
+    from tempfile import TemporaryDirectory
+    small = masks[0].shape[::-1]
+    pitch, offset = coordinates(size, small)
+    # Nearest-neighbor sampling preserves the binary flags and the same pixel
+    # centers used when rendering the reduced image, including rounded heights.
+    x = np.rint((np.arange(size[0]) - offset[0]) / pitch).astype(int).clip(0, small[0] - 1)
+    y = np.rint((np.arange(size[1]) - offset[1]) / pitch).astype(int).clip(0, small[1] - 1)
+    native = tuple(np.empty(size[::-1], np.uint8) for _ in masks)
+    with tifffile.TiffFile(path) as tif, TemporaryDirectory(dir=cache_dir("meteor-stitch")) as work:
+        with mapped_pixels(path, tif.pages[0], work) as source:
+            for start in range(0, size[1], 128):
+                check(cancelled)
+                rows = slice(start, start + 128)
+                valid = source[rows, :, 3] != 0 if source.shape[2] == 4 else True
+                for mask, output in zip(masks, native):
+                    output[rows] = mask[y[rows, None], x] * valid
+    return native

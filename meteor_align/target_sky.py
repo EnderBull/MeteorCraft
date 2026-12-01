@@ -3,6 +3,7 @@ from base64 import b64decode, b64encode
 from copy import deepcopy
 from hashlib import sha256
 from io import BytesIO
+import struct
 
 import cv2
 import numpy as np
@@ -11,27 +12,62 @@ from PIL import Image
 from . import desktop_stitch as stitch
 
 
-def _identity(record):
-    return [record["image_signature"], record["stitch_geometry"]]
+def radial_chart(record):
+    """Choose radial views only when the external projection spans the horizon."""
+    if not record.get("external_chart"):
+        return None
+    from .external_panorama import verified_chart
+    chart = verified_chart(record)
+    if chart is None or chart["kind"] != 4:
+        return None
+    size = np.asarray(record["size"])
+    center = np.asarray(chart["center"])
+    # On a stereographic chart the horizon is one scale unit from the zenith.
+    if (max(size) / min(size) > 1.3 or chart["scale"] > min(size) * .55
+            or np.any(np.abs(center - (size - 1) / 2) > size * .12)):
+        return None
+    return chart
+
+
+def mask_identity(record, *, automatic=False):
+    if record.get("flavor") == "external":
+        return [record.get("image_signature"), radial_chart(record) if automatic else None]
+    return [record.get("image_signature"), record.get("stitch_geometry")]
 
 
 def matches(project):
     meta = project["meteorcraft_ui"]
     record = meta["selected_reference"]
     mask = meta.get("target_sky_mask")
-    return isinstance(mask, dict) and mask.get("base") == _identity(record)
+    return isinstance(mask, dict) and mask.get("base") == mask_identity(record, automatic="origin" in mask)
 
 
 def _decode(data, size):
+    message = f"请选择与已采用底图同尺寸的灰度 PNG（{size[0]} × {size[1]}）。白色为天空，黑色为前景。"
+    if Image.MAX_IMAGE_PIXELS and size[0] * size[1] > Image.MAX_IMAGE_PIXELS:
+        # A native panorama can exceed Pillow's general image-size limit.
+        # Check the user's TIFF dimensions and PNG type before allocating.
+        if (len(data) < 33 or data[:16] != b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+                or struct.unpack_from(">II", data, 16) != tuple(size)
+                or data[24] not in (1, 2, 4, 8) or data[25] != 0):
+            raise ValueError(message)
+        import imagecodecs
+        try:
+            mask = imagecodecs.png_decode(data)
+        except imagecodecs.PngError as error:
+            raise ValueError(message) from error
+        if mask.dtype != np.uint8 or mask.shape != tuple(reversed(size)):
+            raise ValueError(message)
+        return mask
     with Image.open(BytesIO(data)) as image:
         if image.format != "PNG" or image.mode not in ("1", "L") or image.size != tuple(size):
-            raise ValueError(f"请选择与已采用底图同尺寸的灰度 PNG（{size[0]} × {size[1]}）。白色为天空，黑色为前景。")
+            raise ValueError(message)
         return np.array(image.convert("L"))
 
 
 def reviewed_mask(record, data):
     _decode(data, record["size"])
-    return dict(base=deepcopy(_identity(record)), digest=sha256(data).hexdigest(), png=b64encode(data).decode("ascii"))
+    return dict(base=deepcopy(mask_identity(record)), digest=sha256(data).hexdigest(), png=b64encode(data).decode("ascii"))
 
 
 def png_bytes(pixels):
@@ -43,7 +79,8 @@ def png_bytes(pixels):
 def automatic_mask(record, matte, uncertain):
     result = reviewed_mask(record, png_bytes(matte))
     flags = png_bytes(uncertain)
-    result.update(origin="auto_v1", uncertain=b64encode(flags).decode("ascii"),
+    result.update(base=deepcopy(mask_identity(record, automatic=True)),
+                  origin="auto_v1", uncertain=b64encode(flags).decode("ascii"),
                   uncertain_digest=sha256(flags).hexdigest())
     return result
 
@@ -118,7 +155,24 @@ def clip_signal(mask, transform, area, alpha, flux):
         scale, offset = transform
         x = np.arange(xs.start, xs.stop)*scale + offset[0]
         y = np.arange(ys.start, ys.stop)*scale + offset[1]
-        xx, yy = np.meshgrid(x.astype(np.float32), y.astype(np.float32))
-        coverage = cv2.remap(mask, xx, yy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        if max(*mask.shape, len(x), len(y)) < 32767:
+            xx, yy = np.meshgrid(x.astype(np.float32), y.astype(np.float32))
+            coverage = cv2.remap(mask, xx, yy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        else:
+            # Remap only the native ROI of each tile, keeping both source and
+            # output indices within OpenCV's signed 16-bit coordinate range.
+            coverage = np.empty((len(y), len(x)), np.uint8)
+            edge = max(1, min(2048, int(32000 / scale)))
+            x = x.clip(0, mask.shape[1] - 1)
+            y = y.clip(0, mask.shape[0] - 1)
+            for row in range(0, len(y), edge):
+                ty = y[row:row+edge]
+                top, bottom = int(ty[0]), int(ty[-1])+2
+                for col in range(0, len(x), edge):
+                    tx = x[col:col+edge]
+                    left, right = int(tx[0]), int(tx[-1])+2
+                    xx, yy = np.meshgrid((tx-left).astype(np.float32), (ty-top).astype(np.float32))
+                    coverage[row:row+len(ty), col:col+len(tx)] = cv2.remap(
+                        mask[top:bottom,left:right], xx, yy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
     weight = coverage.astype(np.float32)/255
     return alpha*weight, flux*weight[..., None]

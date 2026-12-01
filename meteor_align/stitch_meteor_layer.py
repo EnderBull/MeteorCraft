@@ -1,13 +1,17 @@
-"""Small, source-bound meteor layers for the adopted desktop stitch."""
+"""Source-bound meteor layers for the adopted panorama."""
+from copy import deepcopy
+from functools import lru_cache
+from io import BytesIO
 from pathlib import Path
 from uuid import uuid4
 
 import cv2
 import numpy as np
+from PIL import ImageCms
 import tifffile
 
 from .display_color import display_pixels, is_linear_srgb, tiff_color_options
-from .image_input import normalize
+from .image_input import associated_alpha, normalize
 from .meteor_background import linear_to_srgb, srgb_to_linear
 from .panorama_encoding import _convert_rgb, _profile
 from .project import binding, signature
@@ -16,15 +20,82 @@ from .stitch_meteor import base_identity, check, current_alignment, forward, geo
 from .stitch_stars import camera_rays
 
 
-def _linear(rgb, adobe):
+@lru_cache(maxsize=1)
+def _srgb_profile():
+    return ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+
+
+def meteor_profile(page, external):
+    """Return the source color identifier and the transfer used by the signal compositor."""
+    if not external:
+        profile, name = _profile(page)
+        return profile, name == "Adobe RGB (1998)"
+    tag = page.tags.get(34675)
+    if tag is None:
+        profile = "linear_srgb" if is_linear_srgb(page) else None
+        return profile, profile or False
+    try:
+        profile = ImageCms.ImageCmsProfile(BytesIO(tag.value))
+        if profile.profile.xcolor_space.strip() != "RGB":
+            raise ValueError()
+        name = ImageCms.getProfileDescription(profile).strip()
+    except (OSError, TypeError, ValueError, ImageCms.PyCMSError) as error:
+        raise ValueError("TIFF 中的 RGB ICC 配置文件无法读取。") from error
+    if name in ("sRGB built-in", "sRGB IEC61966-2.1", "Adobe RGB (1998)"):
+        return tag.value, name == "Adobe RGB (1998)"
+    return tag.value, tag.value
+
+
+def _convert_samples(pixels, source, target):
+    if source == target:
+        return pixels
+    if source == "linear_srgb":
+        pixels = _encoded(pixels.astype(np.float32)/65535, False)
+        source = None
+    linear = target == "linear_srgb"
+    target = None if linear else target
+    if source != target:
+        pixels = _convert_rgb(pixels, source or _srgb_profile(), target or _srgb_profile())
+    return np.rint(_linear(pixels, False)*65535).astype(np.uint16) if linear else pixels
+
+
+def _linear(rgb, transfer):
+    if isinstance(transfer, bytes):
+        # A masked selection is Nx3. LittleCMS expects image dimensions.
+        rgb = _convert_rgb(rgb.reshape(1, -1, 3), transfer, _srgb_profile()).reshape(rgb.shape)
     values = rgb.astype(np.float32) / 65535
-    return values ** (563 / 256) if adobe else srgb_to_linear(values)
+    if transfer == "linear_srgb":
+        return values
+    return values ** (563 / 256) if transfer is True else srgb_to_linear(values)
 
 
-def _encoded(rgb, adobe):
+def _encoded(rgb, transfer):
     values = np.clip(rgb, 0, 1)
-    values = values ** (256 / 563) if adobe else linear_to_srgb(values)
-    return np.rint(values * 65535).astype(np.uint16)
+    if transfer != "linear_srgb":
+        values = values ** (256 / 563) if transfer is True else linear_to_srgb(values)
+    rgb = np.rint(values * 65535).astype(np.uint16)
+    if isinstance(transfer, bytes):
+        return _convert_rgb(rgb.reshape(1, -1, 3), _srgb_profile(), transfer).reshape(rgb.shape)
+    return rgb
+
+
+def display_meteor_pixels(output, profile, transfer):
+    if isinstance(transfer, bytes):
+        output = output.copy()
+        output[..., :3] = _convert_rgb(output[..., :3], profile, _srgb_profile())
+        return display_pixels(output, False)
+    linear = transfer == "linear_srgb"
+    return display_pixels(output, linear, None if linear else profile)
+
+
+def resized_model(original, size):
+    from .desktop_framing import resize_chart
+    model = deepcopy(original)
+    chart = model["chart"]
+    model["chart"] = resize_chart(chart, size)
+    if "correction" in model:
+        model["correction"] = (np.asarray(model["correction"])*size[0]/chart["size"][0]).tolist()
+    return model
 
 
 def _sky_signal(pixels, polygon, adobe):
@@ -151,7 +222,8 @@ def projected_box(polygon, model, size):
     return box
 
 
-def _resample(polygon, source, model, source_icc, base_icc, adobe, size, cancelled, *, clip=None, box=None):
+def _resample(polygon, source, model, source_icc, base_icc, adobe, size, cancelled, *, clip=None, box=None,
+              read_crop=None):
     polygon = np.asarray(polygon, dtype=float)
     low, high = projected_box(polygon, model, size) if box is None else box
     if clip is not None:
@@ -161,9 +233,11 @@ def _resample(polygon, source, model, source_icc, base_icc, adobe, size, cancell
         return
     origin = np.maximum(0, np.floor(polygon.min(axis=0)).astype(int)-16)
     end = np.minimum(source.shape[1::-1], np.ceil(polygon.max(axis=0)).astype(int)+17)
-    crop = normalize(source[origin[1]:end[1], origin[0]:end[0], :3])
-    if source_icc != base_icc:
-        crop = _convert_rgb(crop, source_icc, base_icc)
+    if read_crop is None:
+        crop = normalize(source[origin[1]:end[1], origin[0]:end[0], :3])
+    else:
+        crop = read_crop((*origin, *end))[..., :3]
+    crop = _convert_samples(crop, source_icc, base_icc)
     signal, mask = _sky_signal(crop, polygon-origin, adobe)
     anchor = polygon.mean(axis=0)
     center, dx, dy = forward(anchor+np.array([[0,0],[1,0],[0,1]]), model)
@@ -229,6 +303,10 @@ def straight_layer(base, composite, layer):
     original = base[...,:3].astype(np.float64)
     brightening = composite[...,:3].astype(np.float64)-original
     fraction = np.divide(brightening,maximum-original,out=np.zeros_like(brightening),where=original<maximum)
+    if np.any(brightening < 0):
+        # A general RGB ICC transform may decrease an individual channel.
+        darkening = np.divide(-brightening, original, out=np.zeros_like(brightening), where=original>0)
+        fraction = np.maximum(fraction, darkening)
     opacity = np.ceil(maximum*fraction.max(axis=2)).clip(0,maximum)
     visible = opacity>0
     layer[:] = 0
@@ -240,8 +318,9 @@ def _render(project, cancelled, *, preview=False, occluded=None, outside=None, l
     from .stitch_meteor import check_migrated_sources
     check_migrated_sources(project)
     record = project["meteorcraft_ui"]["selected_reference"]
-    if record.get("flavor") != "desktop_stitch":
-        raise ValueError("请先采用本工程生成的底图。")
+    external = record.get("flavor") == "external"
+    if not external and record.get("flavor") != "desktop_stitch":
+        raise ValueError("请先选择流星底图。")
     chart, _, deps = geometry(record)
     reference = record["image"]
     if reference != project["reference"] or signature(reference) != record["image_signature"]:
@@ -250,10 +329,17 @@ def _render(project, cancelled, *, preview=False, occluded=None, outside=None, l
     observed = [*deps, record["image_signature"]]
     with tifffile.TiffFile(reference) as tif:
         page = tif.pages[0]
-        base_icc, name = _profile(page)
+        base_icc, transfer = meteor_profile(page, external)
         options = tiff_color_options(page)
-        linear = is_linear_srgb(page)
-        base = normalize(page.asarray())
+        if preview and external:
+            from .external_tiff import preview_rgba
+            base = preview_rgba(reference, page, cancelled)
+        else:
+            base = normalize(page.asarray(), associated=external and associated_alpha(page))
+    transform = None
+    if tuple(record["size"]) != base.shape[1::-1]:
+        from .external_tiff import coordinates
+        transform = coordinates(record["size"], base.shape[1::-1])
     if base.shape[2] == 3:
         base = np.dstack((base,np.full(base.shape[:2],65535,np.uint16)))
     composite = base.copy()
@@ -273,6 +359,8 @@ def _render(project, cancelled, *, preview=False, occluded=None, outside=None, l
             sky = target_sky.load_mask(project, formal=not preview)
         if not current_alignment(row, binding(row["path"], reference), identity):
             raise ValueError(f"{row['id']} 的定位已变化，请重新检查。")
+        if transform is not None:
+            model = resized_model(model, base.shape[1::-1])
         observed.append(row["binding"][1])
         check(cancelled)
         source = None
@@ -287,21 +375,21 @@ def _render(project, cancelled, *, preview=False, occluded=None, outside=None, l
             if source is None:
                 with tifffile.TiffFile(row["path"]) as tif:
                     page = tif.pages[0]
-                    source_icc,_ = _profile(page)
+                    source_icc,_ = meteor_profile(page, external)
                     source = page.asarray()
             visible = False
             before_mask = after_mask = False
             for area,alpha,flux in _resample(polygon,source,model,source_icc,base_icc,
-                                             name=="Adobe RGB (1998)",base.shape[1::-1],cancelled,
+                                             transfer,base.shape[1::-1],cancelled,
                                              box=(low, high)):
                 if np.any(alpha > 0):
                     visible = True
                     before_mask |= bool(np.any(flux > 0))
-                    alpha, flux = target_sky.clip_signal(sky, None, area, alpha, flux)
+                    alpha, flux = target_sky.clip_signal(sky, transform, area, alpha, flux)
                     if not clipped and np.any(alpha > 0):
                         has_unclipped_sky = True
                     after_mask |= bool(np.any(flux > 0))
-                    blend_signal(base[area], composite[area], layer[area], alpha, flux, name=="Adobe RGB (1998)")
+                    blend_signal(base[area], composite[area], layer[area], alpha, flux, transfer)
             if not visible and not clipped:
                 raise ValueError(f"{row['id']} 的选区没有覆盖输出像素。")
             had_visible_signal |= before_mask
@@ -317,8 +405,8 @@ def _render(project, cancelled, *, preview=False, occluded=None, outside=None, l
                 check(cancelled)
                 area = slice(top,top+128)
                 straight_layer(base[area],composite[area],layer[area])
-            return display_pixels(layer,linear,base_icc)
-        return display_pixels(composite, linear, base_icc)
+        output = layer if layer_only else composite
+        return display_meteor_pixels(output, base_icc, transfer)
     if not accepted:
         raise ValueError("请先在流星原片上确认至少一个保留选区。")
     for top in range(0, base.shape[0], 128):

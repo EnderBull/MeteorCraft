@@ -38,8 +38,9 @@ def selection_parameters(source, patch=None):
 
 
 def base_record(project, backend):
+    """The imported ICRS model used by the celestial detection and adoption jobs."""
     from .reference_actions import selected_base
-    return selected_base(project, backend)
+    return selected_base(project, backend) if project.get("reference_astrometry") else None
 
 
 def review_binding(project, backend):
@@ -67,6 +68,14 @@ def review_status(project, backend):
     review = review_for(project)
     valid_base = base_record(project, backend) is not None
     enabled = [source["id"] for source in project["sources"] if backend.enabled(source, "meteor")]
+    selected = mapping(mapping(project.get(_META)).get("selected_reference"))
+    if selected.get("flavor") == "external" and not project.get("reference_astrometry"):
+        from .reference_actions import selected_base
+        valid_base = selected_base(project, backend) is not None
+        reason = ("请重新选择有效的外部全景 TIFF。" if not valid_base else
+                  "请导入参与流星检测的素材。" if not enabled else "")
+        return dict(valid_base=valid_base, can_detect=valid_base and bool(enabled), can_adopt=False,
+                    reason=reason, blocked_reason=reason)
     reason = ""
     if not valid_base:
         reference = mapping(project.get("reference_astrometry"))

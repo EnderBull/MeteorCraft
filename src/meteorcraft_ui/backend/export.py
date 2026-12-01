@@ -133,7 +133,9 @@ class ExportBackend:
         settings = request["export_settings"]
         record = project["meteorcraft_ui"]["selected_reference"]
         geometry = record.get("stitch_geometry") or {}
-        deps = [record.get("image_signature"), geometry.get("pto"), *geometry.get("sources", [])]
+        deps = [record["image_signature"]]
+        if geometry:
+            deps.extend([geometry.get("pto"), *geometry.get("sources", [])])
         if kind == "export_preview":
             mode = request["view"]
             if mode == "base":
@@ -141,16 +143,23 @@ class ExportBackend:
                 from meteor_align.image_input import normalize, validate_page
                 with tifffile.TiffFile(record["image"]) as tif:
                     page = tif.pages[0]
-                    validate_page(page,True)
                     icc = page.tags.get(34675)
-                    pixels = display_pixels(normalize(page.asarray()),is_linear_srgb(page),icc.value if icc else None)
+                    if record.get("flavor") == "external":
+                        from meteor_align.external_tiff import preview_rgba
+                        from meteor_align.stitch_meteor_layer import display_meteor_pixels, meteor_profile
+                        base = preview_rgba(record["image"], page, cancelled)
+                        pixels = display_meteor_pixels(base, *meteor_profile(page, True))
+                    else:
+                        validate_page(page, True)
+                        base = normalize(page.asarray())
+                        pixels = display_pixels(base, is_linear_srgb(page), icc.value if icc else None)
             elif mode in ("composite", "meteors"):
                 pixels = preview_composite(project, cancelled, layer_only=mode=="meteors")
                 deps.extend(row["binding"][1] for row in project["sources"] if row.get("binding") and
                             any(c.get("decision")=="accepted" for c in (row.get("stitch_alignment") or {}).get("candidates",())))
             else:
                 raise ValueError("工程底图暂不支持范围检查视图。")
-            view = dict(route="B", view=mode, source_size=list(pixels.shape[1::-1]))
+            view = dict(route="B", view=mode, source_size=list(record["size"]))
             return _result(kind, "completed", "整组合成预览已生成。", **view, record=view,
                            pixels=pixels, _verified_dependencies=deps)
         options = normalize({key: settings[key] for key in ("percent", "width", "bits")})

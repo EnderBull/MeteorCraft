@@ -15,21 +15,24 @@ from . import target_sky
 from .display_color import tiff_color_options
 from .export_progress import portion, stage as report_stage
 from .formal_workspace import workspace
-from .panorama_encoding import _profile, lzw_tiff_bytes
+from .panorama_encoding import lzw_tiff_bytes
 from .project import binding, signature
 from .stitch_meteor import base_identity, check, current_alignment, geometry
-from .stitch_meteor_layer import _resample, blend_signal, projected_box, projected_region, straight_layer
+from .stitch_meteor_layer import (
+    _resample, blend_signal, meteor_profile, projected_box, projected_region, resized_model, straight_layer,
+)
 
 
 @dataclass
 class PairPlan:
-    composition: bytes
+    composition: bytes | None
     native_size: tuple
     chart: dict
     paths: list
     signatures: list
     sources: list
     sky: object = None
+    external_image: Path | None = None
 
 
 def reviewed_plan(project, *, preview=False, base_only=False):
@@ -37,16 +40,18 @@ def reviewed_plan(project, *, preview=False, base_only=False):
     if not (preview and base_only):
         check_migrated_sources(project)
     record = project.get("meteorcraft_ui", {}).get("selected_reference", {})
-    if record.get("flavor") != "desktop_stitch" or record["image"] != project.get("reference"):
-        raise ValueError("请先采用本工程生成的底图。")
+    if record.get("flavor") not in ("desktop_stitch", "external") or record["image"] != project.get("reference"):
+        raise ValueError("请先选择流星底图。")
     chart, pto, dependencies = geometry(record)
     identity = base_identity(record, chart, dependencies)
-    observed = [record["image_signature"], *dependencies]
+    external = Path(record["image"]) if record["flavor"] == "external" else None
+    observed = [record["image_signature"]] if external else [record["image_signature"], *dependencies]
+    plan = PairPlan(pto.read_bytes() if pto else None, tuple(record["size"]) if external else (),
+                    chart, [Path(s[0]) for s in dependencies[1:]], observed, [], external_image=external)
     if preview and base_only:
         if signature(record["image"]) != observed[0]:
             raise ValueError("已采用底图发生变化。")
-        return PairPlan(pto.read_bytes(), (), chart, [Path(s[0]) for s in dependencies[1:]], observed, [])
-    chosen = []
+        return plan
     for row in project.get("sources", []):
         if row.get("usage") not in ("meteor", "both") or not row.get("meteor_enabled", row.get("enabled", True)):
             continue
@@ -58,18 +63,19 @@ def reviewed_plan(project, *, preview=False, base_only=False):
             if not current_alignment(row, pair, identity):
                 raise ValueError(f"{row['id']} 的定位已变化，请重新对齐。")
             observed.append(pair[1])
-            chosen.append((row["path"], model, polygons))
-    if not chosen:
+            plan.sources.append((row["path"], model, polygons))
+    if not plan.sources:
         raise ValueError("请先在流星原片上确认至少一个保留选区。")
     if any(signature(s[0]) != s for s in observed):
         raise ValueError("底图或素材已变化，请重新核对。")
-    composition = pto.read_bytes()
-    return PairPlan(composition, (), chart, [Path(s[0]) for s in dependencies[1:]], observed, chosen,
-                    target_sky.load_mask(project, formal=not preview))
+    plan.sky = target_sky.load_mask(project, formal=not preview)
+    return plan
 
 
 def plan_export(project, directory):
     plan = reviewed_plan(project)
+    if plan.external_image:
+        return plan
     from .desktop_framing import unpack
     _, local = unpack(plan.composition)
     if local:
@@ -83,14 +89,9 @@ def plan_export(project, directory):
 
 
 def scaled_sources(plan, size):
-    from .desktop_framing import resize_chart
-    if "raw_chart" in plan.chart:
+    if plan.external_image or "raw_chart" in plan.chart:
         for path, original, polygons in plan.sources:
-            model = deepcopy(original)
-            model["chart"] = resize_chart(plan.chart, size)
-            if "correction" in model:
-                model["correction"] = (np.asarray(model["correction"])*size[0]/plan.chart["size"][0]).tolist()
-            yield path, model, polygons
+            yield path, resized_model(original, size), polygons
         return
     line, crop, *_ = stitch._composition_parts(plan.composition)
     _, width, height, _ = stitch._panorama_fields(line)
@@ -111,7 +112,11 @@ def scaled_sources(plan, size):
 
 def requirements(plan, options, include_base=False):
     size = stitch.export_size(plan.native_size, options)
-    work, base = stitch.export_requirements(plan.composition, plan.native_size, {**options, "bits": 16})
+    if plan.external_image:
+        work = int(8 * plan.native_size[0] * plan.native_size[1])
+        base = lzw_tiff_bytes(size, 16)
+    else:
+        work, base = stitch.export_requirements(plan.composition, plan.native_size, {**options, "bits": 16})
     signals = 0
     for _, model, polygons in scaled_sources(plan, size):
         for polygon in polygons:
@@ -124,7 +129,11 @@ def _signals(plan, size, storage, icc, adobe, block, progress, cancelled):
     """Spool nonempty source contributions in review order, indexed by TIFF block."""
     bh, bw = block
     items = defaultdict(list)
-    transform = target_sky.coordinates(plan.composition, size)
+    if plan.external_image:
+        from .external_tiff import coordinates
+        transform = None if tuple(plan.native_size) == tuple(size) else coordinates(plan.native_size, size)
+    else:
+        transform = target_sky.coordinates(plan.composition, size)
     has_signal = False
     has_unclipped_sky = False
     for index, (path, model, polygons) in enumerate(scaled_sources(plan, size)):
@@ -139,7 +148,7 @@ def _signals(plan, size, storage, icc, adobe, block, progress, cancelled):
             continue
         with tifffile.TiffFile(path) as tif:
             source = tif.pages[0].asarray()
-            source_icc, _ = _profile(tif.pages[0])
+            source_icc, _ = meteor_profile(tif.pages[0], bool(plan.external_image))
         for polygon, box, clipped in boxes:
             visible = False
             for area, alpha, flux in _resample(polygon, source, model, source_icc, icc, adobe, size, cancelled, box=box):
@@ -226,10 +235,10 @@ def write_pair(base_path, plan, options, work, stage, progress, cancelled, inclu
         if (page.shape != (size[1],size[0],4) or page.dtype != np.uint16 or page.compression.name != "LZW"
                 or int(page.predictor) != 1 or tif.byteorder != "<" or int(page.planarconfig) != 1):
             raise ValueError("正式底图的编码与流星双图不一致。")
-        profile, name = _profile(page)
+        profile, transfer = meteor_profile(page, bool(plan.external_image))
         tile = (page.tilelength,page.tilewidth) if page.is_tiled else None
         block = tile or (page.rowsperstrip,size[0])
-        signals = _signals(plan, size, storage, profile, name=="Adobe RGB (1998)", block, portion(progress, 0, 20), cancelled)
+        signals = _signals(plan, size, storage, profile, transfer, block, portion(progress, 0, 20), cancelled)
         files = ["流星透明层.tif", "流星合成图.tif"]
         if include_base:
             files.append("全景底图.tif")
@@ -239,7 +248,7 @@ def write_pair(base_path, plan, options, work, stage, progress, cancelled, inclu
             span = 78 / len(files)
             writing = portion(progress, start, start + span*.75)
             layer = filename == "流星透明层.tif"
-            iterator = _segments(tif, signals, storage, layer, block, name=="Adobe RGB (1998)", writing, cancelled, bits, filename == "全景底图.tif")
+            iterator = _segments(tif, signals, storage, layer, block, transfer, writing, cancelled, bits, filename == "全景底图.tif")
             tifffile.imwrite(stage/filename,iterator,shape=page.shape,dtype=np.uint16 if bits == 16 else np.uint8,tile=tile,
                              rowsperstrip=block[0],photometric="rgb",extrasamples="unassalpha",compression="lzw",
                              bigtiff=True,resolution=(page.tags["XResolution"].value,
@@ -251,7 +260,8 @@ def write_pair(base_path, plan, options, work, stage, progress, cancelled, inclu
             with tifffile.TiffFile(stage / filename) as result:
                 output = result.pages[0]
                 if (output.shape != page.shape or output.bitspersample != bits
-                        or tuple(map(int, output.extrasamples)) != (2,) or _profile(output)[0] != profile):
+                        or tuple(map(int, output.extrasamples)) != (2,)
+                        or meteor_profile(output, bool(plan.external_image))[0] != profile):
                     raise ValueError(f"{filename} 导出规格核验失败。")
                 last = -1
                 for n, (decoded, _, _) in enumerate(output.segments(maxworkers=1, buffersize=8 * 1024 * 1024)):
@@ -276,10 +286,15 @@ def export_pair(plan, options, directory, work_parent, progress, cancelled, *, i
             raise ValueError("底图或素材已变化，请重新核对。")
     verify_inputs()
     with workspace(destination, work_parent, work_bytes, output_bytes, directory_output=True) as (work, stage):
-        rendering = work / "panorama"
-        rendering.mkdir()
         base = work / "base.tif"
-        stitch.render_export(plan.paths,plan.composition,plan.native_size,{**options, "bits": 16},rendering,base,portion(progress, 1, 68),cancelled)
+        if plan.external_image:
+            from .external_tiff import prepare_base
+            report_stage(progress, 1, "正在读取外部全景 TIFF。")
+            prepare_base(plan.external_image, base, stitch.export_size(plan.native_size, options), work, cancelled)
+        else:
+            rendering = work / "panorama"
+            rendering.mkdir()
+            stitch.render_export(plan.paths,plan.composition,plan.native_size,{**options, "bits": 16},rendering,base,portion(progress, 1, 68),cancelled)
         verify_inputs()
         write_pair(base, plan, options, work, stage, portion(progress, 68, 99), cancelled, include_base)
         verify_inputs()

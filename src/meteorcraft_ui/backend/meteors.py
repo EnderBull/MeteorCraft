@@ -312,7 +312,7 @@ class MeteorBackend:
             occluded, outside = [], []
             pixels = preview_composite(snapshot, cancelled, occluded=occluded, outside=outside)
             progress(1, 1, "整组合成预览已生成。")
-            return pixels, {**options, "source_size": list(pixels.shape[1::-1]),
+            return pixels, {**options, "source_size": list(snapshot["meteorcraft_ui"]["selected_reference"]["size"]),
                             "occluded": occluded, "outside": outside}
         source = next((s for s in snapshot["sources"] if s["id"] == options["source_id"]), None)
         if source is None:

@@ -11,6 +11,24 @@ from meteor_align.stitch_meteor import chart_pixels, chart_rays
 
 
 class LocalFramingTests(unittest.TestCase):
+    def test_periodic_cut_moves_all_longitudes_without_changing_scale_or_alpha(self):
+        rgba = np.random.default_rng(42).integers(0, 65536, (80, 160, 4), dtype=np.uint16)
+        rgba[..., 3] = 65535
+        rgba[:4] = 0
+        points = frame.outline(rgba[..., 3])
+        for kind in (1, 2, 5):
+            raw = (f'p f{kind} w160 h80 v360\ni f0\n'.encode() +
+                   b'# meteorcraft-render {"bounds":[[0,4],[159,79]],"layers":[[160,80]],"wrap":true}\n')
+            values = dict(frame.DEFAULT, wrap_offset=45.)
+            spec = frame.make_spec(raw, (1600, 800), points, values)
+            self.assertEqual(frame.unpack(frame.pack(raw, spec)), (raw, spec))
+            self.assertEqual(spec['native'], [1600, 800])
+            maps = frame.maps(spec, (160, 80), (0, 0, 160, 80), (160, 80))
+            shifted = frame.remap(frame.premultiplied(rgba), *maps, rgba.dtype, wrap=True)
+            np.testing.assert_array_equal(shifted, np.roll(rgba, -20, axis=1))
+        with self.assertRaisesRegex(ValueError, '展开起点'):
+            frame.make_spec(self.composition(5), (2800, 1600), points, values)
+
     def composition(self, kind):
         return (f'p f{kind} w640 h350 v100 S40,600,20,340\ni f0\n'.encode()+
                 b'# meteorcraft-render {"bounds":[[50,30],[590,330]],"layers":[[520,300]],"wrap":false}\n')

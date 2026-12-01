@@ -47,13 +47,14 @@ def output_items(route, size=None, *, meteor_layer_only=False):
 
 
 def input_snapshot(project, path, backend, route):
+    from meteor_align.project import spherical_reference
     mode = panorama_mode(project)
     if route != "B":
         raise ValueError('旧全景合成流程已退役。桌面拼接入口待重建，可选择外部 TIFF 作为共同底图。')
     current = check_saved_meteors(project, path, backend)
     metadata = mapping(current.get("meteorcraft_ui"))
     selected = mapping(metadata.get("selected_reference"))
-    if selected.get("flavor") == "desktop_stitch":
+    if spherical_reference(current):
         snapshot = processing_snapshot(current, backend, "meteor", mode)
         return dict(snapshot={"sources": snapshot["sources"], "reference": snapshot.get("reference"),
                               "meteorcraft_ui": {"selected_reference": selected,

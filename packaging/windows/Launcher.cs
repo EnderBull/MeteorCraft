@@ -4,12 +4,6 @@ using System.IO;
 using System.Reflection;
 using System.Windows.Forms;
 
-[assembly: AssemblyTitle("MeteorCraft")]
-[assembly: AssemblyProduct("MeteorCraft")]
-[assembly: AssemblyVersion("1.1.2.0")]
-[assembly: AssemblyFileVersion("1.1.2.0")]
-[assembly: AssemblyInformationalVersion("1.1.2")]
-
 internal static class Launcher {
     [STAThread]
     static int Main(string[] args) {
@@ -34,7 +28,12 @@ internal static class Launcher {
             }
             return 0;
         } catch (Exception error) {
-            MessageBox.Show(error.Message, "MeteorCraft 1.1.2", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            var assembly = typeof(Launcher).Assembly;
+            var version = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>();
+            string title = "MeteorCraft " + (version == null
+                ? assembly.GetName().Version.ToString()
+                : version.InformationalVersion);
+            MessageBox.Show(error.Message, title, MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
     }

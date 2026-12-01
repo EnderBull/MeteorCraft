@@ -18,9 +18,9 @@ from .stitch_export import StitchExportWorker
 # Approximate workflow completion; counted stages advance with actual work units.
 _PREVIEW_STAGES = (
     ("建立 Hugin", 2, 2), ("匹配同名点并求解", 3, 3),
-    ("提取匹配缩略图特征", 4, 12), ("快速缩略图匹配", 12, 25),
+    ("读取原片缩略亮度", 3, 4), ("提取匹配缩略图特征", 4, 12), ("快速缩略图匹配", 12, 25),
     ("原片精配", 25, 37), ("补搜弱连接", 37, 42),
-    ("原片补配弱连接", 42, 55), ("在原片上补搜弱连接", 55, 59),
+    ("原片补配弱连接", 42, 55), ("在原片上核对暗星", 54, 55), ("在原片上补搜弱连接", 55, 59),
     ("快速匹配未完成", 60, 60), ("提取照片特征", 60, 63),
     ("匹配同名点 ·", 63, 63), ("优化相机姿态", 64, 64),
     ("核对跨时星点", 68, 68), ("优化全景曝光", 72, 72),
@@ -73,10 +73,10 @@ def _signature(paths):
 
 
 # Bump when the control-point, lens or camera solving recipe changes.
-_SOLVER = "original-stars-sky-pose-v1"
+_SOLVER = "native-luminance-stars-v2"
 _FULL_SOLVER = "hugin-assistant-v1"
 # Previously saved, validated camera poses remain usable for their original photos.
-_READABLE_SOLVERS = (_SOLVER, _FULL_SOLVER, "proxy-original-weak-links-v1")
+_READABLE_SOLVERS = (_SOLVER, _FULL_SOLVER, "original-stars-sky-pose-v1", "proxy-original-weak-links-v1")
 
 
 def _saved_alignment(project, signatures):
@@ -483,7 +483,7 @@ class StitchController(QtCore.QObject):
             self.loupe.reset()
         self.page.context.setEnabled(not busy)
         if not busy and self.controls is not None:
-            self.page.update(*self.controls, self.owner.busy, self.outcome,
+            self.page.update(*self.controls, self.owner.busy, self._display_outcome(),
                              can_export=self.composition is not None)
 
     def refresh(self, project):
@@ -524,8 +524,16 @@ class StitchController(QtCore.QObject):
             if self.preview_seams is not None and self.preview_seams.owners is not None
             else "生成融合预览并取得当前构图接缝后，可按住左键查看原片细节。")
         self.controls = mode, projection, len(paths)
-        self.page.update(*self.controls, self.owner.busy, self.outcome,
+        self.page.update(*self.controls, self.owner.busy, self._display_outcome(),
                          can_export=self.composition is not None)
+
+    def _display_outcome(self):
+        from meteor_align.desktop_stitch import mercator_notice
+        notice = mercator_notice(self.composition)
+        if self.outcome and notice:
+            title, message = self.outcome
+            return title, message + ' · ' + notice
+        return self.outcome
 
     def _restore_preview(self, project, signatures, mode, projection):
         from meteor_align.desktop_stitch import _Native, _native_size, _export_layout, _composition_parts, _panorama_fields

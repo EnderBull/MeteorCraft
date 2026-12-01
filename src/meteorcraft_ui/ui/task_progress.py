@@ -105,7 +105,7 @@ class TaskProgress(QtCore.QObject):
         shadow = QtWidgets.QGraphicsDropShadowEffect(self.progress_card)
         shadow.setOffset(0, 4)
         shadow.setBlurRadius(16)
-        shadow.setColor(QtGui.QColor(0, 0, 0, 100))
+        shadow.setColor(QtGui.QColor(TOKENS["float_shadow"]))
         self.progress_card.setGraphicsEffect(shadow)
         self.progress_active = False
         self.show_percent = False
@@ -127,7 +127,7 @@ class TaskProgress(QtCore.QObject):
         self.stop_button.setToolTip("停止当前任务")
         self.stop_button.setCursor(QtCore.Qt.PointingHandCursor)
         self.stop_button.setFixedSize(26, 26)
-        self.stop_button.setStyleSheet("QToolButton { min-height: 0; padding: 0; font-size: 18px; }")
+        self.stop_button.setProperty("role", "progressStop")
         self.stop_button.clicked.connect(stop or window._cancel_task)
         header.addWidget(self.stop_button)
         card.addLayout(header)
@@ -176,6 +176,8 @@ class TaskProgress(QtCore.QObject):
 
     def eventFilter(self, obj, event):
         if obj is getattr(self, "progress_card", None):
+            if event.type() in (QtCore.QEvent.PaletteChange, QtCore.QEvent.ApplicationPaletteChange):
+                obj.graphicsEffect().setColor(QtGui.QColor(TOKENS["float_shadow"]))
             if event.type() == QtCore.QEvent.MouseButtonPress and event.button() == QtCore.Qt.LeftButton:
                 self.drag_origin = event.globalPos() - obj.pos()
                 obj.setCursor(QtCore.Qt.ClosedHandCursor)

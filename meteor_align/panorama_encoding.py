@@ -3,6 +3,7 @@
 import io
 from pathlib import Path
 from tempfile import TemporaryFile
+from time import perf_counter
 
 import imagecodecs
 import numpy as np
@@ -17,6 +18,17 @@ _BLOCK_BYTES = 8 * 1024**2
 _TO_UINT8 = ((np.arange(65536, dtype=np.uint32) + 128) // 257).astype(np.uint8)
 _SRGB_NAMES = {"sRGB built-in", "sRGB IEC61966-2.1"}
 _ADOBE_RGB = "Adobe RGB (1998)"
+
+
+def timed_color(timings, function, *args):
+    """Accumulate ICC work separately from TIFF compression and file I/O."""
+    if timings is None:
+        return function(*args)
+    start = perf_counter()
+    try:
+        return function(*args)
+    finally:
+        timings['color_conversion_s'] = timings.get('color_conversion_s', 0.) + perf_counter() - start
 
 
 def lzw_tiff_bytes(size, bits):
@@ -78,7 +90,7 @@ def _convert_rgb(pixels, source_icc, target_icc):
     )
 
 
-def _write_pixels(source, page, output, source_icc, target_icc, background, cancelled):
+def _write_pixels(source, page, output, source_icc, target_icc, background, cancelled, converter=None):
     blocks = _source_blocks(source, page)
     try:
         for top, left, pixels in blocks:
@@ -86,7 +98,7 @@ def _write_pixels(source, page, output, source_icc, target_icc, background, canc
                 raise InterruptedError("全景编码已取消")
             height, width = pixels.shape[:2]
             target = output[top:top + height, left:left + width]
-            _encode_block(pixels, target, source_icc, target_icc, background)
+            _encode_block(pixels, target, source_icc, target_icc, background, converter)
     finally:
         blocks.close()
 
@@ -187,7 +199,7 @@ def display_output_window(pixels, linear, source_icc, options):
     return display_pixels(encoded, False, target_icc)
 
 
-def encode_panorama(source, destination, options, *, cancelled=None):
+def encode_panorama(source, destination, options, *, cancelled=None, timings=None):
     """Encode TIFF, PNG, or JPEG from a 16-bit straight-alpha RGB TIFF."""
     values = normalize(options)
     kind, bits = values["format"], values["bits"]
@@ -201,8 +213,8 @@ def encode_panorama(source, destination, options, *, cancelled=None):
         height, width, channels = validate_page(page)
         if page.dtype != np.uint16 or channels != 4:
             raise ValueError("全景编码需要 16 位直通 Alpha RGBA TIFF。")
-        source_icc, profile_name = _profile(page)
-        target_icc, matte = _target_encoding(values, source_icc, profile_name)
+        source_icc, profile_name = timed_color(timings, _profile, page)
+        target_icc, matte = timed_color(timings, _target_encoding, values, source_icc, profile_name)
 
         device_blocks = {}
         total_blocks = 0
@@ -221,7 +233,7 @@ def encode_panorama(source, destination, options, *, cancelled=None):
 
                     def counted(pixels, source_profile, target_profile):
                         nonlocal total_blocks
-                        result = converter(pixels, source_profile, target_profile)
+                        result = timed_color(timings, converter, pixels, source_profile, target_profile)
                         total_blocks += 1
                         return result
 
@@ -230,7 +242,10 @@ def encode_panorama(source, destination, options, *, cancelled=None):
                     with TemporaryFile(dir=destination.parent) as raw:
                         pixels = np.memmap(raw, shape=page.shape, dtype=np.uint8, mode="w+")
                         try:
-                            _write_pixels(source, page, pixels, source_icc, target_icc, matte, cancelled)
+                            def convert(rgb, source_profile, target_profile):
+                                return timed_color(timings, _convert_rgb, rgb, source_profile, target_profile)
+
+                            _write_pixels(source, page, pixels, source_icc, target_icc, matte, cancelled, convert)
                             mode = "RGBX" if kind == "jpeg" else "RGBA"
                             save_options = {"quality": quality, "subsampling": 0} if kind == "jpeg" else {}
                             image = Image.frombuffer(mode, (width, height), pixels, "raw", mode, 0, 1)

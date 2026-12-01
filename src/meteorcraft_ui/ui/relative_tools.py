@@ -106,6 +106,7 @@ class StarPairsDialog(W.QDialog):
         blend_row = W.QHBoxLayout()
         blend_row.addWidget(label("共同底图"))
         self.blend = W.QSlider(QtCore.Qt.Horizontal)
+        self.blend.setProperty("role", "panoramaParameter")
         self.blend.setRange(0, 100)
         self.blend.setValue(50)
         self.blend.setAccessibleName("素材叠加强度")

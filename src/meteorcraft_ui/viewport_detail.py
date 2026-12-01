@@ -2,7 +2,7 @@
 from collections import OrderedDict
 from dataclasses import dataclass, replace
 from math import ceil, floor, log2
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from pathlib import Path
 from uuid import uuid4
 from tempfile import TemporaryDirectory
@@ -20,6 +20,10 @@ class _Request:
 
 def detail_to_item(composition, size, bounds):
     """Map export crop edges into the overview pixmap's local coordinates."""
+    if composition is None:
+        # External TIFF previews use one sampling pitch, centered on both grids.
+        pitch = bounds.width() / size[0]
+        return QtGui.QTransform(pitch, 0, 0, pitch, bounds.left(), bounds.center().y() - size[1]*pitch/2)
     from meteor_align import desktop_stitch as stitch
     from meteor_align.desktop_framing import unpack
     _, local = unpack(composition)
@@ -77,18 +81,20 @@ class _RenderThread(QtCore.QThread):
                 self.renderer = for_presentation(composition,size,paths,
                     lambda raw,dims,inputs: ViewportRenderer(raw,dims,inputs,cached_seams_only=True))
             with ExitStack() as stack:
-                attempt = storage.cache_dir('viewport-detail') / uuid4().hex
-                attempt = storage.reserve_preview_work(stack, attempt, self.budget, self.project_path)
-                attempt.mkdir()
-                stack.callback(attempt.rmdir)
+                attempt = None
+                if self.request.context[0] is not None:
+                    attempt = storage.cache_dir('viewport-detail') / uuid4().hex
+                    attempt = storage.reserve_preview_work(stack, attempt, self.budget, self.project_path)
+                    attempt.mkdir()
+                    stack.callback(attempt.rmdir)
                 left, top, right, bottom = self.request.box
                 from meteor_align.partitioned_panorama import CORE
                 for y in range(top, bottom, CORE):
                     for x in range(left, right, CORE):
                         box = x, y, min(right, x+CORE), min(bottom, y+CORE)
-                        with TemporaryDirectory(dir=attempt) as temp:
+                        with TemporaryDirectory(dir=attempt) if attempt is not None else nullcontext() as temp:
                             bounds, tile = self.renderer.render(
-                                Path(temp), box, self.isInterruptionRequested, self.budget,
+                                Path(temp) if temp is not None else None, box, self.isInterruptionRequested, self.budget,
                                 observe=self.measurements.__setitem__, include_margin=True)
                         if box == self.request.box:
                             self.display_box, rgba = bounds, tile
@@ -335,6 +341,8 @@ class ViewportDetail(QtCore.QObject):
             return None
         composition, (width, height), paths = context
         bounds = source.boundingRect()
+        if composition is None and width == bounds.width() and height == bounds.height():
+            return None  # The external overview already contains every native pixel.
         viewport = source.mapFromScene(view.mapToScene(view.viewport().rect())).boundingRect()
         if viewport.width() < 1 or viewport.height() < 1:
             return None

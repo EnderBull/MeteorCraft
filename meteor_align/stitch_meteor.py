@@ -1,4 +1,4 @@
-"""Place meteor photographs in the camera geometry of an adopted desktop stitch."""
+"""Place meteor photographs on the spherical chart of the selected panorama."""
 import json
 import logging
 import os
@@ -34,6 +34,15 @@ def detail_record(record, preview):
 
 
 def geometry(record):
+    if record.get('flavor') == 'external':
+        from .external_panorama import verified_chart
+        stamp = signature(record['image'])
+        if stamp != record.get('image_signature'):
+            raise ValueError("外部全景 TIFF 已变化，请重新选择底图并对齐。")
+        chart = verified_chart(record)
+        if chart is None:
+            raise ValueError("外部全景尚无经留出星核对的投影，请先用有共同星场的流星原片自动对齐。")
+        return chart, None, [stamp]
     saved = record.get('stitch_geometry') or {}
     if not saved.get('sources'):
         raise ValueError("这张工程底图尚未保存拼接几何，请重新生成并采用底图。")
@@ -438,27 +447,24 @@ def manual_fit(source,target,size,chart):
 def locate_candidates(path, model, reference, cancelled):
     """Keep local evidence beside each candidate; whole-field accuracy alone is insufficient."""
     import tifffile
+    from .external_tiff import visible_outlines
     from .meteor_detect import detect
     check(cancelled)
     found = detect(path)
     check(cancelled)
+    outlines = [forward(item["polygon"], model) for item in found["candidates"]]
     with tifffile.TiffFile(reference) as tif:
-        image = tif.pages[0].asarray()
-    height, width = image.shape[:2]
+        width = tif.pages[0].imagewidth
+        visibility = visible_outlines(tif, outlines, cancelled)
     measured = np.array([row["target"] for row in model["holdout"]])
     predicted = np.array([row["predicted"] for row in model["holdout"]])
     camera = model["camera"]
     candidates = []
-    for item in found["candidates"]:
+    for item, outline, visible in zip(found["candidates"], outlines, visibility):
         points = np.asarray(item["polygon"])
-        outline = forward(points, model)
         if not np.isfinite(outline).all():
             candidates.append(dict(id=item["id"], source=item["polygon"], target=[], local_status="超出投影范围"))
             continue
-        visible = ((outline >= 0) & (outline < [width,height])).all()
-        if visible and image.shape[-1] == 4:
-            ix, iy = np.floor(outline).astype(int).T
-            visible = (image[iy,ix,3] > 0).all()
         center = outline.mean(axis=0)
         distances = np.linalg.norm(measured-center, axis=1)
         idx = int(np.argmin(distances))

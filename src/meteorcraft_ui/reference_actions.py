@@ -23,19 +23,19 @@ class ReferenceActions(QtCore.QObject):
         self.worker = None
         self.reference_dialog = None
         self.progress.connect(self._show_progress)
-        self.button = QtWidgets.QPushButton("选择流星底图")
+        page = self.window._meteors
+        self.button = page.reference_button
         self.button.setIconSize(QtCore.QSize(48, 28))
         self._preview_signature = None
         self.menu = QtWidgets.QMenu(self.button)
         self.button.setMenu(self.menu)
         self.generated = self.menu.addAction("使用本工程生成的底图", self.choose_generated)
         self.window._panorama.adopt_button.clicked.connect(lambda: self.choose_generated(open_meteors=True))
-        self.choose = self.menu.addAction("选择外部共同底图…", self.choose_reference)
+        self.choose = self.menu.addAction("选择外部全景 TIFF…", self.choose_reference)
         self.align = self.menu.addAction("重新进行星点对齐", lambda: controller.relative_tools.solve(None))
         self.model = self.menu.addAction("导入共同底图天球模型…", self.choose_model)
         self.view = self.menu.addAction("查看共同底图…", self.view_reference)
         self.menu.aboutToShow.connect(self._update_menu)
-        page = self.window._meteors
         self._update_key = None
         self._dismissed_key = None
         self._automatic = False
@@ -54,11 +54,9 @@ class ReferenceActions(QtCore.QObject):
     def choose_project_panorama(self):
         if self.controller.busy:
             return
-        project = self.session.project or {}
-        if self.controller.stitching.preview_tiff or project.get(actions.META, {}).get("generated_reference"):
-            self.choose_generated()
-        else:
-            self.window._meteors.navigate("panorama")
+        page = self.window._meteors
+        anchor = page.inspector.action if page.inspector.action.isVisible() else page.compact_action
+        self.menu.popup(anchor.mapToGlobal(anchor.rect().bottomLeft()))
 
     def refresh(self):
         self._set_busy(self.controller.busy)
@@ -166,9 +164,11 @@ class ReferenceActions(QtCore.QObject):
         return None
 
     def _update_menu(self):
-        selected = mapping(mapping((self.session.project or {}).get(actions.META)).get(actions.FIELD))
-        internal = selected.get("flavor") == "desktop_stitch" and bool(selected.get("stitch_geometry"))
-        self.align.setEnabled(internal and bool(self.window._meteors.sources))
+        from meteor_align.project import spherical_reference
+        project = self.session.project or {}
+        selected = mapping(mapping(project.get(actions.META)).get(actions.FIELD))
+        align = spherical_reference(project) and (selected.get("flavor") == "external" or selected.get("stitch_geometry"))
+        self.align.setEnabled(bool(align and self.window._meteors.sources))
         self.generated.setEnabled(bool(self.controller.stitching.preview_tiff or
                                        (self.session.project or {}).get(actions.META, {}).get("generated_reference")))
         available = self._external_reference(self.session.project or {}) is not None
@@ -232,9 +232,8 @@ class ReferenceActions(QtCore.QObject):
         if self.worker.cancelled.is_set():
             return "已停止，工程未改动。"
         if actions.apply(self.session, captured, record, model):
-            if record.get("flavor") == "desktop_stitch":
-                self.sky_masks.adopted = (self.session.material_token, record.get("image_signature"),
-                                          record.get("stitch_geometry"))
+            if model is None:
+                self.sky_masks.adopted = self.sky_masks.current_key()
             self.controller._refresh()
             if model and model.get("kind") == "relative_panorama_target_v1":
                 return "已采用相对坐标底图。天球流星对齐需要 ICRS 底图，请保存工程。"
@@ -250,9 +249,9 @@ class ReferenceActions(QtCore.QObject):
                         lambda cancelled: self._read_reference(captured, cancelled), self._show_reference)
 
     def _read_reference(self, captured, cancelled):
-        import cv2
-        import numpy as np
-        from meteor_align.display_color import display_pixels, tiff_is_linear_srgb
+        import tifffile
+        from meteor_align.external_tiff import preview_rgba
+        from meteor_align.stitch_meteor_layer import display_meteor_pixels, meteor_profile
 
         path = captured[2]["reference"]
         record = actions.inspect_image(self.session, path)
@@ -260,29 +259,12 @@ class ReferenceActions(QtCore.QObject):
             raise ValueError("外部共同底图已变化，请重新选择。")
         if cancelled():
             return
-        pixels = self.session._backend.meteors.pixels.read_pixels(path)
+        with tifffile.TiffFile(path) as tif:
+            page = tif.pages[0]
+            preview = preview_rgba(path, page, cancelled, max_edge=1600)
+            pixels = display_meteor_pixels(preview, *meteor_profile(page, True))
         if cancelled():
             return
-        width, height = record["size"]
-        scale = min(1., 1600 / max(width, height))
-        if scale < 1.:
-            target = (max(1, round(width * scale)), max(1, round(height * scale)))
-            if pixels.shape[2] == 4:
-                alpha = pixels[..., 3].astype(np.float32) / 65535
-                reduced = cv2.resize(alpha, target, interpolation=cv2.INTER_AREA)
-                small = np.empty((target[1], target[0], 4), dtype=np.uint16)
-                for channel in range(3):
-                    if cancelled():
-                        return
-                    premultiplied = cv2.resize(pixels[..., channel] * alpha, target, interpolation=cv2.INTER_AREA)
-                    small[..., channel] = np.divide(
-                        premultiplied, reduced, out=np.zeros_like(reduced), where=reduced > 0,
-                    ).round().clip(0, 65535).astype(np.uint16)
-                small[..., 3] = (reduced * 65535).round().astype(np.uint16)
-                pixels = small
-            else:
-                pixels = cv2.resize(pixels, target, interpolation=cv2.INTER_AREA)
-        pixels = display_pixels(pixels, tiff_is_linear_srgb(path))
         if self.session._backend.signature(path) != record["image_signature"]:
             raise ValueError("读取期间底图已变化，请重新打开。")
         return record, self._qimage(pixels)
@@ -341,7 +323,7 @@ class ReferenceActions(QtCore.QObject):
                 self.session, captured, pixels, composition, signatures)
         elif saved and not open_meteors:
             def operation(cancelled):
-                record = actions.inspect_image(self.session, saved["image"])
+                record = actions.inspect_image(self.session, saved["image"], allow_associated=False)
                 if record["image_signature"] != saved["image_signature"]:
                     raise ValueError("工程底图文件已变化，请重新生成。")
                 return {**saved, **record, "flavor": "desktop_stitch"}
@@ -365,7 +347,7 @@ class ReferenceActions(QtCore.QObject):
         if captured is None:
             return
         path, _ = QtWidgets.QFileDialog.getOpenFileName(
-            self.window, "选择外部共同底图", str(captured[1].parent), "TIFF (*.tif *.tiff)")
+            self.window, "选择外部全景 TIFF", str(captured[1].parent), "TIFF (*.tif *.tiff)")
         if path:
             self._start(captured, "正在核对外部共同底图…",
                         lambda cancelled: actions.inspect_image(self.session, path),

@@ -16,8 +16,7 @@ from .meteor_background import srgb_to_linear,linear_to_srgb,fit_background_offs
 def image_info(path,allow_alpha=False,*,panorama=False):
     with tifffile.TiffFile(path) as image:
         page=image.pages[0]
-        validate_page(page,allow_alpha)
-        if page.shape[2]==4 and tuple(int(v) for v in page.extrasamples)!=(2,):raise ValueError('透明底图必须使用直通 Alpha')
+        validate_page(page, allow_alpha, allow_associated=True)
         tag=page.tags.get(34675)
         if tag:
             description=ImageCms.getProfileDescription(ImageCms.ImageCmsProfile(io.BytesIO(tag.value))).strip()

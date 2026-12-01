@@ -9,6 +9,11 @@ from .calibration_actions import CalibrationThread
 from .ui.task_progress import TaskProgress
 
 
+def _mask_key(token, base):
+    from meteor_align.target_sky import mask_identity
+    return (token, *mask_identity(base, automatic=True))
+
+
 class SkyMasks(QtCore.QObject):
     def __init__(self, reference):
         super().__init__(reference)
@@ -46,7 +51,7 @@ class SkyMasks(QtCore.QObject):
     def current_key(self):
         meta = (self.session.project or {}).get("meteorcraft_ui", {})
         base = meta.get("selected_reference") or {}
-        return self.session.material_token, base.get("image_signature"), base.get("stitch_geometry")
+        return _mask_key(self.session.material_token, base)
 
     def request_preview(self):
         key = self.current_key()
@@ -68,7 +73,7 @@ class SkyMasks(QtCore.QObject):
             return False
         _, base, digest, flags = stamp
         key, mask = self.checked
-        return (key == (self.session.material_token,base.get("image_signature"),base.get("stitch_geometry"))
+        return (key == _mask_key(self.session.material_token, base)
                 and (digest,flags) == (mask.get("digest"),mask.get("uncertain_digest")))
 
     def resume_preview(self, key):
@@ -105,7 +110,7 @@ class SkyMasks(QtCore.QObject):
         meteors = getattr(self.controller,"meteors",None)
         details = (getattr(meteors,"detail",None), getattr(meteors,"dialog_detail",None),
                    getattr(getattr(self.controller,"stitching",None),"detail",None))
-        if self.controller.busy or any(getattr(detail,"worker",None) for detail in details):
+        if self.controller.busy or self.page._editing_stitch or any(getattr(detail,"worker",None) for detail in details):
             self.foreground.set()
         else:
             self.foreground.clear()
@@ -131,15 +136,19 @@ class SkyMasks(QtCore.QObject):
         project = self.session.project or {}
         meta = project.get("meteorcraft_ui", {})
         base = meta.get("selected_reference") or {}
-        key = (self.session.material_token, base.get("image_signature"), base.get("stitch_geometry"))
+        key = _mask_key(self.session.material_token, base)
         self.ready = False
         if self.requested != key or self.reference.window.current_page != "meteors":
             self.requested = None
         if self.worker and self.worker.captured != key:
             self.worker.cancelled.set()
         self.update_overlay()
-        if base.get("flavor") != "desktop_stitch" or not base.get("stitch_geometry"):
-            self.status("外部 TIFF 暂不支持自动天空遮罩。" if base.get("flavor") == "external" else "")
+        from meteor_align.project import spherical_reference
+        if (not spherical_reference(project)
+                or base.get("flavor") == "desktop_stitch" and not base.get("stitch_geometry")):
+            if self.worker:
+                self.worker.cancelled.set()
+            self.status("")
             return
         mask = meta.get("target_sky_mask")
         if target_sky.matches(project):
@@ -223,7 +232,7 @@ class SkyMasks(QtCore.QObject):
             if active:
                 meta = active.loaded.get("meteorcraft_ui", {})
                 base = meta.get("selected_reference") or {}
-                current = (active.material_token, base.get("image_signature"), base.get("stitch_geometry"))
+                current = _mask_key(active.material_token, base)
                 if (current == worker.captured and not worker.cancelled.is_set()
                         and meta.get("target_sky_mask") == self.previous):
                     if worker.error:

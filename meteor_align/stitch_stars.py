@@ -28,6 +28,28 @@ def peaks(path, *, sky_disk=None, limit=500, upper=False):
         alpha = cv2.resize(image[..., 3], small.shape[::-1], interpolation=cv2.INTER_AREA)
         valid &= cv2.erode(alpha, np.ones((9, 9), np.uint8)) == 65535
     del image
+    stars = _centroids(small, valid, limit, sky_disk, upper)
+    return (stars + .5)*[w/small.shape[1], h/small.shape[0]]-.5, np.array([w,h])
+
+
+def external_peaks(path, cancelled, *, limit=2500):
+    """Measure peaks within nontransparent coverage on the native panorama grid."""
+    import tifffile
+    from .external_tiff import coordinates, preview_rgba
+    check(cancelled)
+    with tifffile.TiffFile(path) as tif:
+        page = tif.pages[0]
+        sample = preview_rgba(path, page, cancelled, max_edge=2200)
+        h, w = page.shape[:2]
+    check(cancelled)
+    valid = cv2.erode(sample[..., 3], np.ones((9, 9), np.uint8)) > 0
+    stars = _centroids(sample[..., 1], valid, limit, unique=True)
+    pitch, offset = coordinates((w,h), sample.shape[1::-1])
+    check(cancelled)
+    return stars*pitch + offset, np.array([w,h])
+
+
+def _centroids(small, valid, limit, sky_disk=None, upper=False, *, unique=False):
     height, width = small.shape
     yy, xx = np.ogrid[:height, :width]
     if sky_disk:
@@ -41,15 +63,27 @@ def peaks(path, *, sky_disk=None, limit=500, upper=False):
     y, x = np.where(valid & (smooth == maximum_filter(smooth, size=7)) & (smooth > 0))
     dy, dx = np.mgrid[-2:3, -2:3]
     stars = []
-    for index in np.argsort(-smooth[y, x])[:limit]:
+    strongest = np.argsort(-smooth[y, x])
+    if unique:
+        # Each star may land exactly between pixels, producing a plateau of tied maxima.
+        claimed = np.zeros(small.shape, bool)
+    else:
+        strongest = strongest[:limit]
+    for index in strongest:
         a, b = x[index], y[index]
         if min(a, b, width-a, height-b) < 4:
+            continue
+        if unique and claimed[b,a]:
             continue
         patch = response[b-2:b+3, a-2:a+3]
         weight = np.maximum(patch-.18*patch.max(), 0)
         if weight.sum():
             stars.append([a+(weight*dx).sum()/weight.sum(), b+(weight*dy).sum()/weight.sum()])
-    return (np.asarray(stars).reshape(-1, 2)+.5)*[w/width,h/height]-.5, np.array([w,h])
+            if unique:
+                claimed[b-3:b+4, a-3:a+4] = True
+                if len(stars) >= limit:
+                    break
+    return np.asarray(stars).reshape(-1, 2)
 
 
 def rotation(first, second):

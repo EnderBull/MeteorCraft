@@ -44,6 +44,11 @@ def apply(session, captured, project, signatures=None):
         changed = {key for key in _FIELDS if (key in old) != (key in row) or old.get(key) != row.get(key)}
         if changed:
             changes[row["id"]] = (changed, {key: row[key] for key in changed if key in row})
+    def external_chart(document):
+        return (document.get("meteorcraft_ui", {}).get("selected_reference") or {}).get("external_chart")
+
+    chart = external_chart(project)
+    chart_changed = chart is not None and chart != external_chart(captured[2])
     groups_changed = project.get("groups") != captured[2].get("groups")
     changed_groups = set()
     for row in project["sources"]:
@@ -61,7 +66,7 @@ def apply(session, captured, project, signatures=None):
     with session._mutex:
         active = _check_current(session, captured)
         check_dependencies(session._backend, signatures or {})
-        if not (changes or groups_changed):
+        if not (changes or groups_changed or chart_changed):
             return False
 
         def update(document):
@@ -71,6 +76,10 @@ def apply(session, captured, project, signatures=None):
                 sources.append({**{key: value for key, value in row.items() if key not in changed},
                                 **deepcopy(values)})
             result = {**document, "sources": sources}
+            if chart_changed:
+                metadata = document["meteorcraft_ui"]
+                result["meteorcraft_ui"] = {**metadata, "selected_reference": {
+                    **metadata["selected_reference"], "external_chart": deepcopy(chart)}}
             if groups_changed:
                 result["groups"] = deepcopy(project["groups"])
             journal = document.get("auto_attempts_v2")
@@ -83,6 +92,9 @@ def apply(session, captured, project, signatures=None):
             return result
 
         active.original, active.loaded = update(active.original), update(active.loaded)
+        if chart_changed or any("stitch_alignment" in fields for fields, _ in changes.values()):
+            active.meteor_token, active.export_token = object(), object()
+            active.export_inspection = active.export_delivery = None
         active.changed()
         return True
 
@@ -172,7 +184,7 @@ def manual_result(session, captured, source_id, binding, points, sizes):
     if current != binding:
         raise ValueError("素材或底图已变化，请重新打开人工匹配。")
     record = project.get("meteorcraft_ui", {}).get("selected_reference", {})
-    if record.get("flavor") == "desktop_stitch":
+    if record.get("flavor") == "desktop_stitch" or record.get("external_chart"):
         from meteor_align.stitch_meteor import base_identity, current_alignment, geometry, manual_fit
         chart, _, deps = geometry(record)
         identity = base_identity(record, chart, deps)
@@ -235,6 +247,7 @@ def _detect_for_stitch(source, model, reference, cancelled, signature):
 
 
 def solve(session, captured, group_id, cancelled, progress=None, *, processed_ids=None, counted=None):
+    from meteor_align.project import spherical_reference
     project = deepcopy(captured[2])
     reference_for(project)
     ids = {source["id"] for source in project["sources"]
@@ -243,11 +256,21 @@ def solve(session, captured, group_id, cancelled, progress=None, *, processed_id
     if not ids:
         raise ProjectError("当前范围没有启用流星用途的素材。")
     record = project.get("meteorcraft_ui", {}).get("selected_reference", {})
-    if record.get("flavor") == "desktop_stitch":
+    # A group with an explicitly chosen anchor can still use the relative editing
+    # tools before an absolute chart exists. The meteor page aligns all frames.
+    relative_group = (record.get("flavor") == "external" and not record.get("external_chart")
+                      and any(row["id"] == group_id and row.get("anchor_id") for row in project.get("groups", [])))
+    if spherical_reference(project) and not relative_group:
         from meteor_align import stitch_meteor
         backend = RelativeBackend(session._backend)
-        chart, _, geometry_deps = stitch_meteor.geometry(record)
-        identity = stitch_meteor.base_identity(record, chart, geometry_deps)
+        external = record.get("flavor") == "external"
+        if external:
+            from meteor_align import external_panorama
+            chart = external_panorama.verified_chart(record)
+            geometry_deps = [record["image_signature"]]
+        else:
+            chart, _, geometry_deps = stitch_meteor.geometry(record)
+        identity = stitch_meteor.base_identity(record, chart, geometry_deps) if chart else None
         deps = {sig[0]: sig for sig in [record["image_signature"], *geometry_deps]}
         prepared = None
         outcomes = []
@@ -279,7 +302,7 @@ def solve(session, captured, group_id, cancelled, progress=None, *, processed_id
                 if deps.setdefault(signed[0], signed) != signed:
                     raise InterruptedError("星点对齐期间输入发生变化，请重新计算。")
             mode = source.get("calibration", {}).get("mode")
-            if (mode in ("stitch_manual", "stitch_spherical")
+            if (identity and mode in ("stitch_manual", "stitch_spherical")
                     and stitch_meteor.current_alignment(source, binding, identity)):
                 label = "人工" if mode == "stitch_manual" else "自动"
                 model = source["stitch_alignment"]
@@ -302,12 +325,17 @@ def solve(session, captured, group_id, cancelled, progress=None, *, processed_id
                 continue
             if processed_ids is not None:
                 processed_ids.append(name)
-            if prepared is None:
+            if not external and prepared is None:
                 prepared = stitch_meteor.prepare(record, cancelled, report)
-            report(f"按拼接几何定位 · {name}")
+            report(f"与外部全景核对星场 · {name}" if external else f"按拼接几何定位 · {name}")
             try:
                 backend.groups.invalidate(source)
-                model, metrics = stitch_meteor.solve(source["path"], prepared, cancelled)
+                if external:
+                    model, metrics, chart = external_panorama.solve(source["path"], record, cancelled, report)
+                    record["external_chart"] = chart
+                    identity = stitch_meteor.base_identity(record, chart, geometry_deps)
+                else:
+                    model, metrics = stitch_meteor.solve(source["path"], prepared, cancelled)
                 report(f"核对轨迹候选 · {name}", 1)
                 model["candidates"] = _detect_for_stitch(source, model, record["image"], cancelled,
                                                         backend.project.signature)

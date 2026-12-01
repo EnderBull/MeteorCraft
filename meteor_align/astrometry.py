@@ -39,7 +39,7 @@ def inspect_model(json_path, image_path, *, allow_alpha=False):
     model = parse_model(payload)
     with tifffile.TiffFile(image_path) as image:
         page = image.pages[0]
-        validate_page(page,allow_alpha)
+        validate_page(page, allow_alpha, allow_associated=True)
         if page.shape[:2] != (model.image_height_px,model.image_width_px):
             raise ValueError('模型尺寸与当前 RGB TIFF 不一致；不自动缩放或旋转模型')
     width,height = model.image_width_px,model.image_height_px

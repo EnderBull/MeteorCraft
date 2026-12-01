@@ -729,7 +729,8 @@ class ProjectSession:
     def _write_manual_selection(self, active, index, source, changes):
         if "polygons" in changes and source.get("stitch_alignment") and not source.get("stitch_migration_error"):
             record = active.loaded.get("meteorcraft_ui", {}).get("selected_reference") or {}
-            if record.get("flavor") == "desktop_stitch":
+            from meteor_align.project import spherical_reference
+            if spherical_reference(active.loaded):
                 from meteor_align.stitch_meteor import base_identity, current_alignment, geometry
                 try:
                     from meteor_align.project import binding
@@ -923,11 +924,13 @@ class ProjectSession:
                     options = preview_options(request["settings"]) if kind == "meteor_preview" else {}
                 except ValueError as error:
                     raise ProjectError(str(error)) from error
-                selected = project.get("meteorcraft_ui", {}).get("selected_reference") or {}
+                from meteor_align.project import spherical_reference
                 group_preview = (kind == "meteor_preview" and options["view"] == "composite"
-                                 and selected.get("flavor") == "desktop_stitch")
+                                 and spherical_reference(project))
                 if group_preview:
                     request["stitch_group"] = True
+                if kind in ("meteor_detect", "meteor_adopt") and spherical_reference(project):
+                    raise ProjectError("请在流星处理页对齐星点并检测流星，然后逐条检查候选。")
                 if (kind == "meteor_detect" and not flags["can_detect"]) or (
                     kind == "meteor_adopt" and not flags["can_adopt"]
                 ) or (kind == "meteor_preview" and options["view"] != "source" and not group_preview and not flags["valid_base"]):
@@ -1007,9 +1010,12 @@ class ProjectSession:
             current = processing_snapshot(project, self._backend, "meteor", request["mode"])
             reference = snapshot["meteorcraft_ui"]["selected_reference"]
             geometry = reference.get("stitch_geometry") or {}
-            dependencies = [reference.get("image_signature"), geometry.get("pto"), *geometry.get("sources", [])]
+            dependencies = [reference.get("image_signature")]
+            if reference.get("flavor") == "desktop_stitch":
+                dependencies.extend([geometry.get("pto"), *geometry.get("sources", [])])
             if (not signatures_current(dependencies, self._backend.signature)
                     or reference != current.get("meteorcraft_ui", {}).get("selected_reference")
+                    or snapshot["meteorcraft_ui"].get("target_sky_mask") != current["meteorcraft_ui"].get("target_sky_mask")
                     or snapshot["sources"] != current["sources"]):
                 return {"kind": kind, "state": "stale", "changed": False, "partial": False,
                         "message": "工程底图或流星选区已变化，请刷新预览。"}

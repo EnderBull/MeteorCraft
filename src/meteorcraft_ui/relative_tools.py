@@ -128,7 +128,7 @@ class RelativeTools(QtCore.QObject):
     def _stars_dialog(self, captured, backend, source, data):
         record = captured[2].get("meteorcraft_ui", {}).get("selected_reference", {})
         chart = None
-        if record.get("flavor") == "desktop_stitch":
+        if record.get("flavor") == "desktop_stitch" or record.get("external_chart"):
             from meteor_align.stitch_meteor import geometry
             chart, _, _ = geometry(record)
         dialog = StarPairsDialog(self.window, backend, source, data, chart=chart)
@@ -284,8 +284,17 @@ class RelativeTools(QtCore.QObject):
         self.controller._refresh()
         if processed_ids and self.window.current_page == "meteors":
             self.window._meteors.select(processed_ids[0])
-        show_report(self.window, "相对匹配结果",
-                    "误差以所选底图的像素计。\n\n"
+        header = "误差以所选底图的像素计。"
+        record = project.get("meteorcraft_ui", {}).get("selected_reference") or {}
+        from meteor_align.external_panorama import verified_chart
+        if record.get("flavor") == "external" and (chart := verified_chart(record)):
+            names = {0: "直线投影", 1: "圆柱投影", 2: "等距柱状展开", 4: "立体投影",
+                     5: "墨卡托", 6: "横轴墨卡托"}
+            quality = chart["verification"]
+            header = (f"外部全景 · {names[chart['kind']]}\n"
+                      f"底图留出星 {quality['holdout_stars']} 颗 · "
+                      f"中位误差 {quality['holdout_median_px']:.2f} px · P95 {quality['holdout_p95_px']:.2f} px")
+        show_report(self.window, "星点匹配结果", header + "\n\n"
                     + "\n".join(f"{source_id} · {outcome}" for source_id, outcome in outcomes))
         return "相对匹配已结束，请检查结果并保存工程。"
 

@@ -48,8 +48,9 @@ class ExportController(QtCore.QObject):
         from meteor_align.meteor_viewport import MeteorBaseTiles, MeteorViewportSource
         from .viewport_detail import ViewportDetail
         page = self.window._export
-        if not request.get("stitch_group"):
-            page.zoom_label.setToolTip("此外部底图视图仅支持普通预览。")
+        reference = request.get("snapshot", {}).get("meteorcraft_ui", {}).get("selected_reference", {})
+        if not request.get("stitch_group") or reference.get("flavor") == "external":
+            page.zoom_label.setToolTip("当前视图使用外部 TIFF 预览。")
             return
         if self.detail is None:
             self.detail = ViewportDetail(page.image, lambda: (

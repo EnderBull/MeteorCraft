@@ -35,7 +35,7 @@ class RelativeBackend:
 
     def size(self, path, *, allow_alpha):
         with tifffile.TiffFile(path) as image:
-            height, width, _ = self.validate_page(image.pages[0], allow_alpha=allow_alpha)
+            height, width, _ = self.validate_page(image.pages[0], allow_alpha=allow_alpha, allow_associated=True)
         return width, height
 
     def images(self, source, reference, cancelled):

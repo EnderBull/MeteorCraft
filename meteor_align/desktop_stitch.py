@@ -27,7 +27,7 @@ from .auto_projection import HUGIN_PROJECTIONS, select_projection
 from .display_color import matching_blend_profiles
 from .hugin_geometry import tool
 from .image_input import validate_page
-from .panorama_encoding import _source_blocks, encode_panorama, lzw_tiff_bytes, needs_bigtiff
+from .panorama_encoding import _source_blocks, encode_panorama, lzw_tiff_bytes, needs_bigtiff, timed_color
 from .panorama_output import normalize
 from .project import signature
 from .stereo_axis import repair as _repair_stereo_axis
@@ -163,6 +163,7 @@ class _Native:
     on_geometry: Callable[[Path], None] | None = None
     on_composition_frame: Callable[[np.ndarray | None], None] | None = None
     composition_shown: bool = False
+    timings: dict | None = None
 
     def check_space(self):
         if self.budget is None:
@@ -240,7 +241,7 @@ class _Native:
         return result
 
 
-def _input_details(paths):
+def _input_details(paths, *, timings=None):
     sizes, profiles = [], {}
     for path in paths:
         with tifffile.TiffFile(path) as tiff:
@@ -254,11 +255,11 @@ def _input_details(paths):
                 sizes.append((width, height))
                 continue
             try:
-                source = ImageCms.ImageCmsProfile(io.BytesIO(profile))
-                ImageCms.buildTransform(source, ImageCms.createProfile('sRGB'), 'RGB', 'RGB')
+                source = timed_color(timings, ImageCms.ImageCmsProfile, io.BytesIO(profile))
+                timed_color(timings, ImageCms.buildTransform, source, ImageCms.createProfile('sRGB'), 'RGB', 'RGB')
             except (OSError, TypeError, ValueError, ImageCms.PyCMSError) as error:
                 raise ValueError(f'{path.name} 的 RGB ICC 配置无法使用。') from error
-            if profiles and not matching_blend_profiles(next(iter(profiles)), profile):
+            if profiles and not timed_color(timings, matching_blend_profiles, next(iter(profiles)), profile):
                 raise ValueError('原片的 ICC 配置不一致。请使用同一色彩配置显影的 TIFF。')
             sizes.append((width, height))
             profiles[profile] = None
@@ -332,7 +333,7 @@ def _solve_prepared(native, paths, result, prepared, progress, check):
     verify_geometry(geometry, result)
 
 
-def _alignment(native, paths, reused, progress):
+def _alignment(native, paths, reused, progress, *, timings=None):
     if reused is not None:
         existing = Path(reused).resolve(strict=True)
         _validate_alignment(existing, paths)
@@ -368,10 +369,20 @@ def _alignment(native, paths, reused, progress):
             def check():
                 _check_cancelled(native.cancelled)
 
-            prepared = prepare_matches(native, paths, result, progress, _validate_alignment, check)
+            options = {'timings': timings} if timings is not None else {}
+            prepared = prepare_matches(native, paths, result, progress, _validate_alignment, check, **options)
             if prepared is not None:
                 _solve_prepared(native, paths, result, prepared, progress, check)
                 _validate_alignment(result, paths)
+                if timings is not None:
+                    from .panorama_control_geometry import control_groups
+                    solved = control_groups(result.read_bytes().splitlines())
+                    retained = 0
+                    for pair, points in (prepared.faint_stars or {}).items():
+                        actual = np.asarray(solved.get(pair, ())).reshape(-1, 4)
+                        # Hugin rounds control coordinates when serializing the PTO.
+                        retained += sum(np.any(np.all(np.abs(actual - point) < .02, axis=1)) for point in points)
+                    timings['faint_star_controls_in_solved_pto'] = int(retained)
                 return result, True
         except (ValueError, FileNotFoundError, cv2.error):
             _check_cancelled(native.cancelled)
@@ -472,22 +483,155 @@ def _field_from_radius(projection, radius):
     return 2 * math.degrees(angle)
 
 
+def _mercator_limits(field, south, north, poles):
+    """Keep representable coverage. Bound each overflowing side independently."""
+    scale = _SIDE / math.radians(field)
+    max_radius = (_SIDE * 4 - _MARGIN - 1) / scale
+    # A polar end gets half a canvas width of Mercator ordinate, equivalent
+    # to the familiar square world map at 360 degrees. For an all-polar
+    # footprint, reserve this space beyond its nearest visible latitude.
+    def side(latitude, opposite, pole):
+        radius = math.asinh(math.tan(math.radians(latitude)))
+        if not pole and radius <= max_radius:
+            return latitude
+        inner = math.asinh(math.tan(math.radians(max(0., opposite))))
+        limit = min(max_radius, inner + math.radians(field) / 2)
+        return math.degrees(math.atan(math.sinh(limit)))
+
+    return -side(-south, -north, 1 in poles), side(north, south, 0 in poles)
+
+
+_MERCATOR_LIMITS = b'# meteorcraft-mercator-limits '
+
+
+def mercator_notice(composition):
+    if not composition or _MERCATOR_LIMITS not in composition:
+        return ''
+    for line in composition.splitlines():
+        if line.startswith(_MERCATOR_LIMITS):
+            try:
+                south, north, bottom, top = map(float, line[len(_MERCATOR_LIMITS):].split())
+            except ValueError:
+                return ''
+            break
+    else:
+        return ''
+    if not -90 <= south <= bottom < top <= north <= 90:
+        return ''
+    cuts = []
+    if top < north:
+        cuts.append(f'顶部约 {north-top:.2f}°')
+    if bottom > south:
+        cuts.append(f'底部约 {bottom-south:.2f}°')
+    return ('墨卡托取景：' + '、'.join(cuts) + ' 未纳入画面。可切换等距柱状展开查看完整覆盖。'
+            if cuts else '')
+
+
+def _limited_mercator(native, centered, horizontal, south, north, poles):
+    south, north = max(-90., south), min(90., north)
+    field = 360. if len(poles) else min(360., horizontal * _SIDE / (_SIDE - 2 * _MARGIN))
+    if field <= .01:
+        raise ValueError('照片覆盖范围过小，无法生成预览。')
+    if 0 in poles:
+        north = 90.
+    if 1 in poles:
+        south = -90.
+    if not len(poles):
+        # The standard layout can also fit tall partial views by zooming out.
+        # Test its angular pitch before deciding that an edge needs trimming.
+        span = sum(math.asinh(math.tan(math.radians(x))) for x in (north, -south))
+        field = min(360., max(field, math.degrees(span) * _SIDE / (_SIDE - 2 * _MARGIN)))
+    bottom, top = _mercator_limits(field, south, north, poles)
+    if bottom == south and top == north:
+        return None
+    if bottom >= top:
+        raise ValueError('此覆盖过于接近墨卡托极点，请选择等距柱状展开。')
+    scale = _SIDE / math.radians(field)
+    def edge(latitude):
+        return scale * math.asinh(math.tan(math.radians(latitude)))
+    # Leave the normal transparent margin on every untrimmed edge.
+    upper = math.ceil(edge(top)) + (_MARGIN if top == north else 0)
+    lower = math.floor(edge(bottom)) - (_MARGIN if bottom == south else 0)
+    half = max(abs(upper), abs(lower))
+    chart = _canvas(native, 'local-chart', centered, 5, field, (_SIDE, 2 * half))
+    _, width, height, actual_field = _parameters(chart)
+    crop = (0, width, half - upper, half - lower)
+    final = native.modify('render', chart, '--crop=' + ','.join(map(str, crop)))
+    if _parameters(final) != (5, width, height, actual_field):
+        raise ValueError('墨卡托取景画布与预期不一致。')
+    with final.open('ab') as stream:
+        stream.write(b'\n' + _MERCATOR_LIMITS + f'{south} {north} {bottom} {top}\n'.encode('ascii'))
+    return _Layout(final, crop, np.array([0, crop[2]]), np.array([width-1, crop[3]-1]),
+                   actual_field == 360.)
+
+
+def _periodic_cut_offset(native, equi, sizes, yaw):
+    """Probe the solved cameras on a circular longitude/latitude grid."""
+    columns, rows = 144, 48
+    width, height = _EQ_SIZE
+    x = ((np.arange(columns) / columns + yaw / 360) % 1) * width - .5
+    y = (np.arange(rows) + .5) * height / rows - .5
+    locations = np.stack(np.meshgrid(x, y), axis=-1).reshape(-1, 2)
+    images, hits, _ = _source_coordinates(native, equi, sizes, locations)
+    covered = np.zeros((len(sizes), rows, columns), dtype=bool)
+    covered[images, hits // columns, hits % columns] = True
+    # Require continuous source coverage across every sampled longitude,
+    # including the existing wrap, before changing a strip's boundaries.
+    if not (covered & np.roll(covered, 1, axis=2)).any(axis=(0, 1)).all():
+        return 0.
+    count = covered.any(axis=0).sum(axis=0)
+    scores = np.convolve(np.pad(count, 1, mode='wrap'), np.ones(3)/3, mode='valid')
+    best = int(scores.argmin())
+    if min(scores[0], np.median(scores)) - scores[best] < .08 * rows:
+        return 0.
+    return best * 360 / columns
+
+
 def _local_layout(native, equi, sizes, footprint, requested):
     horizontal, vertical, yaw, pitch = _coverage(native, equi, footprint)
     selection = select_projection(horizontal, vertical, override=requested)
     projection = selection['hugin_projection']
+    if projection in (1, 2, 4, 5) and horizontal >= 360 * (_SIDE - 2 * _MARGIN) / _SIDE:
+        try:
+            offset = _periodic_cut_offset(native, equi, sizes, yaw)
+        except ValueError:
+            offset = 0.  # Sampling a suggested cut is optional.
+        if offset:
+            try:
+                layout = _local_view(native, equi, sizes, footprint, projection, yaw + offset,
+                                     horizontal, vertical, pitch)
+                if layout.wrap or projection == 4:
+                    return layout, selection['projection']
+            except ValueError:
+                pass  # A suggested heading must not invalidate an otherwise usable view.
+    return (_local_view(native, equi, sizes, footprint, projection, yaw, horizontal, vertical, pitch),
+            selection['projection'])
+
+
+def _local_view(native, equi, sizes, footprint, projection, yaw, horizontal, vertical, pitch):
     centered = native.modify('local-yaw', equi, f'--rotate={-yaw:.10f},0,0')
     if projection in (0, 4, 6):
         centered = native.modify('local-pitch', centered, f'--rotate=0,{-pitch:.10f},0')
     periodic = projection in (1, 2, 5)
     field_max = {0: 179., 4: 359., 6: 179.}.get(projection, 360.)
-    if projection in (0, 4, 5, 6):
+    poles = ()
+    if periodic:
+        w, h = _EQ_SIZE
+        _, poles, _ = _source_coordinates(native, centered, sizes,
+                                          [((w-1)/2, y) for y in (-.5, h-.5)])
+        if projection == 1 and len(poles):
+            raise ValueError('圆柱投影无法完整展开极点，可选择等距柱状展开或墨卡托取景。')
+    if projection == 5:
+        limited = _limited_mercator(native, centered, horizontal, pitch - vertical/2,
+                                    pitch + vertical/2, poles)
+        if limited is not None:
+            return limited
+    if projection in (0, 4, 6):
         # A back point or pole inside a photograph can be missed by perimeter samples.
         width, height = _EQ_SIZE
         singularities = {
             0: [(-.5, (height - 1) / 2)],
             4: [(-.5, (height - 1) / 2)],
-            5: [((width - 1) / 2, y) for y in (-.5, height - .5)],
             6: [(x, (height - 1) / 2) for x in (width / 4 - .5, width * .75 - .5)],
         }
         if _contained(native, centered, sizes, singularities[projection]):
@@ -499,6 +643,10 @@ def _local_layout(native, equi, sizes, footprint, requested):
     extent = max(2 * np.maximum(center - low, high - center)[0], high[1] - low[1])
     reference = _field_radius(projection, probe_field / 2)
     field = min(field_max, _field_from_radius(projection, reference * extent / (_SIDE - 2 * _MARGIN)))
+    if projection == 2 and len(poles):
+        # Longitude spans a full turn around an interior pole. Perimeter
+        # samples alone may also underestimate the true latitude extent.
+        field = 360.
     if field <= .01:
         raise ValueError('照片覆盖范围过小，无法生成预览。')
     if not periodic and field >= field_max:
@@ -510,6 +658,8 @@ def _local_layout(native, equi, sizes, footprint, requested):
     chart_height = math.ceil(2 * (max(center[1] - low[1], high[1] - center[1]) * scale + _MARGIN))
     if projection == 2:
         chart_height = min(chart_height, math.ceil(180 * _SIDE / field))
+        if len(poles):
+            chart_height = _SIDE // 2
     if chart_height > _SIDE * 8:
         raise ValueError('所选投影产生的拉伸过大。请选择其他投影。')
     chart = _canvas(native, 'local-chart', centered, projection, field, (_SIDE, chart_height))
@@ -523,11 +673,16 @@ def _local_layout(native, equi, sizes, footprint, requested):
     right, bottom = np.minimum((width, height), np.ceil(high + .5 + _MARGIN)).astype(int)
     if wrap:
         left, right = 0, width
+    if projection == 2:
+        if 0 in poles:
+            top = 0
+        if 1 in poles:
+            bottom = height
     crop = (int(left), int(right), int(top), int(bottom))
     final = native.modify('render', chart, '--crop=' + ','.join(map(str, crop)))
     if _parameters(final) != (projection, width, height, actual_field):
         raise ValueError('Hugin 修改了最终画布的投影、尺寸或视场。')
-    return _Layout(final, crop, low, high, wrap), selection['projection']
+    return _Layout(final, crop, low, high, wrap)
 
 
 
@@ -634,7 +789,7 @@ def _position(page, axis):
     return round(offset)
 
 
-def _remap_geometry(layers, profile):
+def _remap_geometry(layers, profile, timings=None):
     geometry = []
     for layer in layers:
         with tifffile.TiffFile(layer) as tiff:
@@ -643,7 +798,7 @@ def _remap_geometry(layers, profile):
             if channels != 4 or page.dtype != np.uint16:
                 raise ValueError(f'Nona 未生成有效的 16 位 RGBA 图层：{layer.name}。')
             tag = page.tags.get(34675)
-            if tag is None or not matching_blend_profiles(profile, tag.value):
+            if tag is None or not timed_color(timings, matching_blend_profiles, profile, tag.value):
                 raise ValueError(f'Nona 图层没有保留原片的 ICC：{layer.name}。')
             geometry.append((_position(page, 'X'), _position(page, 'Y'), width, height))
     return geometry
@@ -653,7 +808,7 @@ def _remap_geometry(layers, profile):
 def _remap_coverage(native, layers, layout, profile):
     left, right, top, bottom = layout.crop
     width, height = right - left, bottom - top
-    geometry = _remap_geometry(layers, profile)
+    geometry = _remap_geometry(layers, profile, native.timings)
     first_x = min(x for x, _, _, _ in geometry)
     first_y = min(y for _, y, _, _ in geometry)
     last_x = max(x + w for x, _, w, _ in geometry)
@@ -707,7 +862,7 @@ def _remap_coverage(native, layers, layout, profile):
             union._mmap.close()
 
 
-def _verify_blend(output, size, profile, coverage, position, cancelled):
+def _verify_blend(output, size, profile, coverage, position, cancelled, timings=None):
     width, height = size
     x, y = position
     covered_height, covered_width = coverage.shape
@@ -716,7 +871,7 @@ def _verify_blend(output, size, profile, coverage, position, cancelled):
         if validate_page(page) != (height, width, 4) or page.dtype != np.uint16:
             raise ValueError('融合输出的画布大小或像素格式无效。')
         tag = page.tags.get(34675)
-        if tag is None or not matching_blend_profiles(profile, tag.value):
+        if tag is None or not timed_color(timings, matching_blend_profiles, profile, tag.value):
             raise ValueError('融合输出未保留原片 ICC。')
         with closing(_source_blocks(output, page)) as blocks:
             for row, col, pixels in blocks:
@@ -732,7 +887,7 @@ def _verify_blend(output, size, profile, coverage, position, cancelled):
                     raise ValueError('融合后透明度覆盖与原片重投影范围不一致。')
 
 
-def _composition_frame(layers, origin, width, height, profile, cancelled):
+def _composition_frame(layers, origin, width, height, profile, cancelled, timings=None):
     """Display the solved framing while Enblend prepares the accepted panorama."""
     from .panorama_encoding import _encode_block
     canvas = np.zeros((height, width, 4), dtype=np.uint16)
@@ -747,7 +902,7 @@ def _composition_frame(layers, origin, width, height, profile, cancelled):
             np.copyto(canvas[y:y+h, x:x+w], pixels, where=pixels[..., 3:] > 0)
     srgb = ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes()
     display = np.empty(canvas.shape, dtype=np.uint8)
-    _encode_block(canvas, display, profile, srgb, None)
+    timed_color(timings, _encode_block, canvas, display, profile, srgb, None)
     return display
 
 
@@ -793,7 +948,7 @@ def _blend(native, layout, count, profile, progress, *, compression='LZW', previ
         on_frame = native.on_composition_frame
         if on_frame is not None and not native.composition_shown:
             try:
-                on_frame(_composition_frame(layers, origin, width, height, profile, native.cancelled))
+                on_frame(_composition_frame(layers, origin, width, height, profile, native.cancelled, native.timings))
             except InterruptedError:
                 raise
             except (OSError, ValueError, MemoryError, RuntimeError):
@@ -810,7 +965,7 @@ def _blend(native, layout, count, profile, progress, *, compression='LZW', previ
         else:
             preview_seams.blend(native, args)
         stage(progress, 80, '核对融合输出的透明覆盖与色彩配置')
-        _verify_blend(output, (width, height), profile, union, position, native.cancelled)
+        _verify_blend(output, (width, height), profile, union, position, native.cancelled, native.timings)
     if preview_seams is not None:
         preview_seams.collect(native, layout, profile, (width, height, x0, y0),
                               _saved_composition(layout, bounds, sizes))
@@ -975,7 +1130,7 @@ def _export_layout(composition, destination, size):
     return _Layout(destination, render_crop, shifted[0], shifted[1], wrap)
 
 
-def render_export(paths, composition, native_size, options, workdir, destination, progress, cancelled):
+def render_export(paths, composition, native_size, options, workdir, destination, progress, cancelled, *, timings=None):
     """Render the saved preview composition from the original TIFFs."""
     _check_cancelled(cancelled)
     paths = tuple(Path(path).resolve(strict=True) for path in paths)
@@ -994,9 +1149,9 @@ def render_export(paths, composition, native_size, options, workdir, destination
         raise ValueError('磁盘没有足够空间完成全景导出，请降低导出尺寸或腾出空间。')
 
     initial = [signature(path) for path in paths]
-    _, profile = _input_details(paths)
+    _, profile = _input_details(paths, timings=timings)
     with TemporaryDirectory(prefix='export-', dir=workdir) as temp:
-        native = _Native(Path(temp), cancelled, work_bytes)
+        native = _Native(Path(temp), cancelled, work_bytes, timings=timings)
         size = export_size(native_size, options)
         from . import desktop_framing as framing
         raw, spec = framing.unpack(composition)
@@ -1017,7 +1172,7 @@ def render_export(paths, composition, native_size, options, workdir, destination
             raise ValueError('原片在导出期间发生变化，请重新生成预览。')
         from .export_progress import stage
         stage(progress, 85, f'编码全景成片 · {size[0]} × {size[1]}')
-        color_detail = encode_panorama(tiff, destination, options, cancelled=cancelled)
+        color_detail = encode_panorama(tiff, destination, options, cancelled=cancelled, timings=timings)
         stage(progress, 98, color_detail or "核验全景成片")
         try:
             _check_cancelled(cancelled)
@@ -1040,7 +1195,7 @@ def _preview_layout(native, solved, sizes, paths, mode, projection, rotation, pr
 
 
 def render_preview(paths, mode, projection, workdir, progress, cancelled, *, alignment=None, rotation=0,
-                   on_composition_frame=None, preview_seams=None):
+                   on_composition_frame=None, preview_seams=None, timings=None):
     """Render a private desktop preview and return display PNG, TIFF, and solved PTO paths."""
     _check_cancelled(cancelled)
     paths = tuple(Path(path).resolve(strict=True) for path in paths)
@@ -1059,24 +1214,28 @@ def render_preview(paths, mode, projection, workdir, progress, cancelled, *, ali
     if any(workdir.iterdir()):
         raise ValueError('全景预览需要空的独立工作目录。')
     initial = [signature(path) for path in paths]
-    sizes, profile = _input_details(paths)
+    if timings is not None:
+        for key in ('read_and_luminance_s', 'pair_matching_s', 'color_conversion_s',
+                    'faint_star_controls_in_solved_pto'):
+            timings.setdefault(key, 0.)
+    sizes, profile = _input_details(paths, timings=timings)
     for executable in ('pto_gen', 'hugin_executor', 'pano_modify', 'pano_trafo', 'nona', 'enblend'):
         tool(executable)
     with TemporaryDirectory(prefix='stitch-', dir=workdir) as temp:
-        native = _Native(Path(temp), cancelled)
+        native = _Native(Path(temp), cancelled, timings=timings)
         native.on_composition_frame = on_composition_frame
         if on_composition_frame is not None and alignment is None:
             def preview_geometry(geometry):
                 try:
                     with TemporaryDirectory(prefix='framing-', dir=temp) as folder:
-                        stage = _Native(Path(folder), cancelled)
+                        stage = _Native(Path(folder), cancelled, timings=timings)
                         layout, _ = _preview_layout(stage, geometry, sizes, paths, mode, projection,
                                                     rotation, lambda _: None)
                         layers = _remap_layers(stage, layout, len(paths), 'LZW')
                         left, right, top, bottom = layout.crop
                         with _remap_coverage(stage, layers, layout, profile) as coverage:
                             pixels = _composition_frame(layers, coverage[0], right-left, bottom-top,
-                                                        profile, cancelled)
+                                                        profile, cancelled, timings)
                         on_composition_frame(pixels)
                         native.composition_shown = True
                 except InterruptedError:
@@ -1084,7 +1243,7 @@ def render_preview(paths, mode, projection, workdir, progress, cancelled, *, ali
                 except (OSError, ValueError, MemoryError, RuntimeError):
                     progress('继续按完整相机解生成构图预览')
             native.on_geometry = preview_geometry
-        solved, used_proxy_matches = _alignment(native, paths, alignment, progress)
+        solved, used_proxy_matches = _alignment(native, paths, alignment, progress, timings=timings)
         progress('测量原片覆盖和投影范围')
         layout, selected = _preview_layout(native, solved, sizes, paths, mode, projection, rotation, progress)
         native_size = _native_size(native, layout)
@@ -1093,7 +1252,7 @@ def render_preview(paths, mode, projection, workdir, progress, cancelled, *, ali
         composition = _saved_composition(layout, bounds, layer_sizes)
         progress('生成色彩管理预览并核对覆盖')
         image = native.folder / 'preview.png'
-        encode_panorama(tiff, image, dict(format='png', bits=8, color='srgb'), cancelled=cancelled)
+        encode_panorama(tiff, image, dict(format='png', bits=8, color='srgb'), cancelled=cancelled, timings=timings)
         _check_cancelled(cancelled)
         if [signature(path) for path in paths] != initial:
             raise ValueError('原片在拼接期间发生变化，请重新生成预览。')

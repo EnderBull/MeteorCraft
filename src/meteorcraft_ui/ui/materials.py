@@ -711,10 +711,15 @@ class MaterialsPage(QWidget):
         self.toolbar.setSpacing(8)
         tools = QHBoxLayout()
         tools.setSpacing(3)
+        purpose_bar = frame("materialPurposeBar")
+        purpose_row = QHBoxLayout(purpose_bar)
+        purpose_row.setContentsMargins(3, 3, 3, 3)
+        purpose_row.setSpacing(3)
         self.purpose_buttons = self._build_buttons(
-            tools, {key: PURPOSES[key] for key in ("base", "meteor")}, "base", self._change_purpose,
+            purpose_row, {key: PURPOSES[key] for key in ("base", "meteor")}, "base", self._change_purpose,
             exclusive=False, role="materialPurpose",
         )
+        tools.addWidget(purpose_bar, 0, Qt.AlignVCenter)
         tools.addStretch()
         self.legacy_button = QPushButton()
         self.legacy_button.setProperty("role", "materialFilter")

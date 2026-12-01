@@ -391,6 +391,8 @@ class MeteorCanvas(QWidget):
         row.setSpacing(6)
         self.fit = PanoramaCanvas._button("适应", self.image.fit_image)
         self.pixels = PanoramaCanvas._button("100%", self.image.original_pixels)
+        # Allow for 8 px of padding and a 2 px focus border on each side.
+        self.pixels.setMinimumWidth(self.pixels.fontMetrics().horizontalAdvance(self.pixels.text()) + 20)
         self.pixels.setToolTip("按原像素比例查看预览（1）")
         self.minus = PanoramaCanvas._button("−", self.zoom_out)
         self.plus = PanoramaCanvas._button("＋", self.zoom_in)
@@ -581,6 +583,7 @@ class MeteorInspector(QWidget):
             notice = _text(candidate.get("reason"))
         details = [message for message in (
             owner.manual_status.get("reason") if manual else "",
+            _text(source.get("error")) if owner.generated_target else "",
             _text(info.get("error")), _text(info.get("alignment_error")),
             _text(candidate.get("alignment_error")), notice,
         ) if message]
@@ -888,6 +891,9 @@ class MeteorPage(QWidget):
         for control in (self.previous_photo, self.photo_position, self.next_photo):
             controls.addWidget(control)
         controls.addStretch()
+        self.reference_button = QPushButton("切换流星底图…")
+        controls.addWidget(self.reference_button)
+        self.reference_button.hide()
         outer.addLayout(controls)
         self.canvas = MeteorCanvas()
         self.canvas.expand_requested.connect(self.toggle_canvas)
@@ -1078,6 +1084,8 @@ class MeteorPage(QWidget):
         self.target_name = ""
         self.generated_target = False
         self.sources = {}
+        self.reference_button.hide()
+        self.sky_mask_button.hide()
         self.frames = {}
         self.review = {}
         self.source_id = self.candidate_id = ""
@@ -1116,7 +1124,8 @@ class MeteorPage(QWidget):
             if selected.get("flavor") == "desktop_stitch":
                 project_name = _text(project.get("name"))
                 name = f"{project_name} · 全景底图" if project_name else "本工程生成的全景"
-                self.generated_target = True
+            from meteor_align.project import spherical_reference
+            self.generated_target = spherical_reference(project)
             self.target_name = name
         except ProjectError:
             self.target_name = ""
@@ -1149,6 +1158,7 @@ class MeteorPage(QWidget):
         # only when its actual selection, input frame, or common base changes.
         reference = _record(metadata.get("selected_reference"))
         self.sky_mask_button.setVisible(self.generated_target)
+        self.reference_button.setVisible(bool(self.target_name))
         self._project_stamp = (self.review.get("status"), reference,
                                _record(metadata.get("target_sky_mask")).get("digest"),
                                _record(metadata.get("target_sky_mask")).get("uncertain_digest"))
@@ -1320,7 +1330,7 @@ class MeteorPage(QWidget):
         reason = _text(self.review.get("reason")) or _text(self.review.get("blocked_reason"))
         if self.generated_target or not self.valid_base:
             if not self.target_name:
-                return "选择流星底图", not self.busy, "请先采用本工程的全景底图。"
+                return "选择流星底图", not self.busy, "可采用本工程的全景，或选择外部全景 TIFF。"
             if not self.sources:
                 return "导入流星照片", not self.busy, self.target_name
             if self.generated_target:

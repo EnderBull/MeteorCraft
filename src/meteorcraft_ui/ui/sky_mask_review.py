@@ -6,6 +6,7 @@ from PyQt5 import QtCore, QtGui, QtWidgets
 
 from meteor_align import target_sky
 from meteor_align.display_color import display_pixels, is_linear_srgb
+from meteor_align.image_input import associated_alpha, normalize
 
 
 class SkyPatch(QtWidgets.QLabel):
@@ -55,7 +56,8 @@ class SkyMaskReview(QtWidgets.QDialog):
         with tifffile.TiffFile(self.base["image"]) as image:
             page = image.pages[0]
             icc = page.tags.get(34675)
-            self.rgb = display_pixels(page.asarray(), is_linear_srgb(page), icc.value if icc else None)[...,:3]
+            pixels = normalize(page.asarray(), associated=associated_alpha(page))
+            self.rgb = display_pixels(pixels, is_linear_srgb(page), icc.value if icc else None)[...,:3]
         self.places = target_sky.review_regions(project, self.flags, include_clear=True)
         if not self.places:
             raise ValueError("请先采用至少一条流星，再修正其落点的遮罩。")

@@ -24,7 +24,7 @@ def _file(path, extensions):
     return path
 
 
-def inspect_image(session, path):
+def inspect_image(session, path, *, allow_associated=True):
     from meteor_align.image_input import validate_page
 
     path = _file(path, (".tif", ".tiff"))
@@ -33,7 +33,7 @@ def inspect_image(session, path):
         if len(image.series) != 1 or len(image.pages) != 1:
             raise ValueError("共同底图必须是单页 RGB TIFF。")
         page = image.pages[0]
-        validate_page(page, True)
+        validate_page(page, allow_associated=allow_associated)
         orientation = page.tags.get("Orientation")
         if orientation is not None and int(orientation.value) != 1:
             raise ValueError("请先将 TIFF 保存为标准朝向；应用不会转动底图或模型。")
@@ -79,7 +79,7 @@ def generated_image(session, captured, pixels, composition=None, source_signatur
     from tempfile import NamedTemporaryFile
     root = captured[1].with_name(captured[1].stem + "_files") / "panoramas"
     path = _save_preview_asset(root, pixels, ".tif")
-    record = inspect_image(session, path)
+    record = inspect_image(session, path, allow_associated=False)
     record["flavor"] = "desktop_stitch"
     if composition is not None:
         from meteor_align.desktop_stitch import _composition_parts, _validate_alignment
@@ -137,6 +137,10 @@ def selected_base(project, backend):
     model = mapping(project.get("reference_astrometry"))
     dependencies = selected.get("dependencies")
     flavor = selected.get("flavor")
+    if (flavor == "external" and not model and dependencies == []
+            and selected.get("image") == project.get("reference") and selected.get("image")
+            and signatures_current([selected.get("image_signature")], backend.signature)):
+        return selected
     if (
         flavor != "external"
         or not isinstance(dependencies, list)
@@ -196,6 +200,11 @@ def apply(session, captured, record, model=None):
         if active.loaded.get("reference") == record["image"] and active.loaded.get("reference_astrometry") == model:
             previous = mapping(mapping(active.loaded.get(META)).get(FIELD))
             if previous == record:
+                return False
+            if (record["flavor"] == previous.get("flavor") == "external" and model is None
+                    and previous.get("external_chart") and {key: value for key, value in previous.items()
+                                                           if key != "external_chart"} == record):
+                # Re-selecting the same file keeps its verified chart and all reviewed trails.
                 return False
             if (record["flavor"] == previous.get("flavor") == "desktop_stitch"
                     and previous.get("stitch_geometry")

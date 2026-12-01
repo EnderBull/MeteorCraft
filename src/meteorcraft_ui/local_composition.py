@@ -40,6 +40,8 @@ class LocalComposition(QtCore.QObject):
             slider.valueChanged.connect(self.changed)
             slider.sliderReleased.connect(self.commit)
         self.page.reset_local.clicked.connect(self.reset)
+        self.page.wrap_slider.valueChanged.connect(self.changed)
+        self.page.wrap_slider.sliderReleased.connect(self.commit)
         self.load(None)
 
     def load(self, record):
@@ -48,18 +50,26 @@ class LocalComposition(QtCore.QObject):
         self.pending = False
         self.origin = self.pixels = self.proxy = self.points = None
         self.record = record
+        composition = self.stitch.composition if record else None
+        self.periodic = bool(composition and framing.allows_wrap_offset(composition))
+        self.page.wrap_controls.setVisible(self.periodic)
         self.saved = (record or {}).get("local_framing",framing.DEFAULT)
         self.set_values(self.saved)
 
     def values(self):
-        return {**self.stored_values,
-                **{key: slider.value() / factor for key, (slider, factor) in self.page.local_sliders.items()}}
+        values = {**self.stored_values,
+                  **{key: slider.value() / factor for key, (slider, factor) in self.page.local_sliders.items()}}
+        values.pop("wrap_offset", None)
+        if self.periodic and self.page.wrap_slider.value():
+            values["wrap_offset"] = self.page.wrap_slider.value()/10
+        return values
 
     def set_values(self, values):
         # Older projects can carry a crop and framing settings without visible controls.
         self.stored_values = {**framing.DEFAULT, **values}
         self.syncing = True
         try:
+            self.page.wrap_slider.setValue(round(self.stored_values.get("wrap_offset", 0.)*10))
             for key,(slider,factor) in self.page.local_sliders.items():
                 slider.setValue(round(self.stored_values[key] * factor))
         finally:
@@ -68,7 +78,8 @@ class LocalComposition(QtCore.QObject):
     def reset(self):
         if self.stitch.owner.busy or not self.record:
             return
-        self.set_values({**self.values(), **{key: framing.DEFAULT[key] for key in self.page.local_sliders}})
+        self.set_values({**self.values(), "wrap_offset": 0.,
+                         **{key: framing.DEFAULT[key] for key in self.page.local_sliders}})
         self.changed()
         self.commit()
 
@@ -87,7 +98,7 @@ class LocalComposition(QtCore.QObject):
             self.page.export_button.setEnabled(False)
         if not self.timer.isActive():
             self.timer.start()
-        if not any(w.isSliderDown() for w,_ in self.page.local_sliders.values()):
+        if not self.page.wrap_slider.isSliderDown() and not any(w.isSliderDown() for w,_ in self.page.local_sliders.values()):
             self.settle.start()
 
     def prepare(self):

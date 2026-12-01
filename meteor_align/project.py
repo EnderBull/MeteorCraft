@@ -7,9 +7,9 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-import tifffile
 
 from .core import transform_points, selection_alpha
+from .image_input import read_image
 from .groups import normalize_groups, invalidate
 
 ALGORITHM = 'relative-homography-v1'
@@ -23,6 +23,18 @@ def signature(path):
 
 def binding(source, reference):
     return [ALGORITHM, signature(source), signature(reference)]
+
+
+def spherical_reference(project):
+    """Choose the spherical review workflow, preserving imported celestial models."""
+    metadata = project.get('meteorcraft_ui')
+    record = metadata.get('selected_reference') if isinstance(metadata, dict) else None
+    if not isinstance(record, dict):
+        return False
+    return record.get('flavor') == 'desktop_stitch' or (
+        record.get('flavor') == 'external'
+        and not project.get('reference_astrometry') and not record.get('dependencies')
+    )
 
 
 def reusable(item, reference):
@@ -96,13 +108,14 @@ def load_project(path):
         from .stitch_meteor import base_identity, current_alignment, geometry
         selected = data.get('meteorcraft_ui', {}).get('selected_reference', {})
         try:
-            if (selected.get('flavor') == 'desktop_stitch' and selected.get('image') == data['reference']
+            if (spherical_reference(data) and selected.get('image') == data['reference']
                     and selected.get('image_signature') == signature(data['reference'])):
                 chart, _, dependencies = geometry(selected)
                 stitch_identity = base_identity(selected, chart, dependencies)
         except FileNotFoundError as error:
             saved = selected.get("image_signature")
-            if (error.filename and Path(error.filename) == Path(data["reference"])
+            if (selected.get('flavor') == 'desktop_stitch'
+                    and error.filename and Path(error.filename) == Path(data["reference"])
                     and isinstance(saved, list) and len(saved) == 3 and saved[0] == data["reference"]):
                 missing_preview = saved
         except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
@@ -188,17 +201,19 @@ def load_project(path):
 
 
 def read_preview(path):
-    image = tifffile.imread(path)
-    if image.dtype not in (np.uint8,np.uint16) or image.ndim != 3 or image.shape[2] not in (3,4):
-        raise ValueError('请选择 8/16 位 RGB 或透明 RGBA TIFF')
-    if image.dtype==np.uint8:image=image.astype(np.uint16)*257
+    image = read_image(path)
     h, w = image.shape[:2]
     size = (min(w, 1600), max(1, round(h * min(w, 1600) / w)))
-    small = cv2.resize(image, size, interpolation=cv2.INTER_AREA).astype(np.float32)
-    if small.shape[2]==4:
-        y,x=np.indices(small.shape[:2]);checker=np.where((x//16+y//16)%2,7000.,11000.)
-        a=small[:,:,3:4]/65535
-        small=small[:,:,:3]*a+checker[:,:,None]*(1-a)
+    if image.shape[2] == 4:
+        alpha = image[..., 3].astype(np.float32) / 65535
+        reduced = cv2.resize(alpha, size, interpolation=cv2.INTER_AREA)
+        y, x = np.indices(reduced.shape)
+        background = np.where((x//16+y//16)%2, 7000., 11000.) * (1 - reduced)
+        small = np.empty((*reduced.shape, 3), np.float32)
+        for channel in range(3):
+            small[..., channel] = cv2.resize(image[..., channel] * alpha, size, interpolation=cv2.INTER_AREA) + background
+    else:
+        small = cv2.resize(image, size, interpolation=cv2.INTER_AREA).astype(np.float32)
     return small, (w, h)
 
 

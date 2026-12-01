@@ -4,6 +4,7 @@ import importlib.metadata as metadata
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -16,6 +17,31 @@ REPO = Path(__file__).resolve().parents[2]
 RECIPE = Path(__file__).resolve().parent
 VERSION = "1.1.2"
 HUGIN_SHA = "045e304ad231cd6db6836f4395940ca65ab67f0d5d9d6bbee936ff0782a611f6"
+
+
+def assembly_file_version(version: str) -> str:
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}", version):
+        raise ValueError(f"Expected 2–4 numeric version components: {version!r}")
+    parts = [int(part) for part in version.split(".")]
+    if any(part > 65534 for part in parts):
+        raise ValueError(f"Assembly version components must be at most 65534: {version!r}")
+    parts.extend([0] * (4 - len(parts)))
+    return ".".join(map(str, parts))
+
+
+def write_launcher_assembly_info(recipe: Path, version: str) -> Path:
+    file_version = assembly_file_version(version)
+    source = recipe / "LauncherAssemblyInfo.cs"
+    source.write_text(
+        "using System.Reflection;\n\n"
+        '[assembly: AssemblyTitle("MeteorCraft")]\n'
+        '[assembly: AssemblyProduct("MeteorCraft")]\n'
+        f'[assembly: AssemblyVersion("{file_version}")]\n'
+        f'[assembly: AssemblyFileVersion("{file_version}")]\n'
+        f'[assembly: AssemblyInformationalVersion("{version}")]\n',
+        encoding="ascii",
+    )
+    return source
 
 
 def digest(path):
@@ -124,6 +150,7 @@ def freeze(destination):
         copy(REPO / name, destination / "recipe" / name)
     for name in ("freeze.py", "make_msi.py", "Launcher.cs", "README.md"):
         copy(RECIPE / name, destination / "recipe" / name)
+    assembly_info = write_launcher_assembly_info(destination / "recipe", VERSION)
     for pkg in ("meteor_align", "src/meteorcraft_ui"):
         for source in (REPO / pkg).rglob("*"):
             if source.is_file() and source.suffix in {".py", ".svg"}:
@@ -191,7 +218,7 @@ def freeze(destination):
     csc = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
     subprocess.run([str(csc), "/nologo", "/target:winexe", "/platform:x64", "/optimize+", "/reference:System.Windows.Forms.dll",
                     "/win32icon:" + str(ico), "/out:" + str(app / "MeteorCraft.exe"),
-                    str(destination / "recipe/Launcher.cs")], check=True)
+                    str(destination / "recipe/Launcher.cs"), str(assembly_info)], check=True)
     subprocess.run([str(runtime / "python.exe"), "-I", "-B", "-c",
                     "from meteorcraft_ui.app import ProjectController; import meteor_align.project, "
                     "meteor_align.desktop_stitch, meteor_align.auto_target_sky, meteor_align.stitch_meteor, rawpy"],

@@ -70,7 +70,8 @@ class MeteorController(QtCore.QObject):
                 self.base_tiles = MeteorBaseTiles()
             source = MeteorViewportSource(project, base_tiles=self.base_tiles)
             stitching = getattr(self.controller, "stitching", None)
-            if stitching and stitching.composition == source.plan.composition and stitching.frame_record:
+            if (source.record.get("flavor") != "external" and stitching and stitching.composition == source.plan.composition
+                    and stitching.frame_record):
                 if stitching.frame_record.get("image_signature") == source.record["image_signature"]:
                     seams = stitching.preview_seams
                     if seams is not None and seams.owners is not None:

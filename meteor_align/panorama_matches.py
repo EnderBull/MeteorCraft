@@ -1,19 +1,19 @@
 """Match proxy control points and refine weak overlaps on original panorama photos."""
-from collections import Counter, OrderedDict
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from itertools import combinations
 from threading import Event
+from time import perf_counter
 
 import cv2
 import numpy as np
-import tifffile
 
 from .panorama_control_geometry import (
     ControlGeometry, control_groups, control_rows, image_sizes, load_control_geometry,
 )
+from .tiff_luminance import LuminanceReader
 
-_PROXY_EDGE = 1600
 _MINIMUM_NEIGHBORS = 2
 _MAX_ORIGINAL_SUPPLEMENTS = 4
 
@@ -22,72 +22,74 @@ _MAX_ORIGINAL_SUPPLEMENTS = 4
 class PreparedControls:
     raw: dict
     geometry: ControlGeometry | None
+    faint_stars: dict | None = None
 
 
 @dataclass
 class _ProxyFeatures:
     xy: np.ndarray
     descriptors: np.ndarray
-    tree: object
     scale: np.ndarray
 
 
-class _Originals:
-    """Bound retained luminance planes, including for projects larger than RAM."""
-
-    def __init__(self, paths):
-        self.paths = paths
-        self.planes = OrderedDict()
-        self.bytes = 0
-
-    def get(self, index):
-        if index in self.planes:
-            self.planes.move_to_end(index)
-            return self.planes[index]
-        with tifffile.TiffFile(self.paths[index]) as source:
-            image = source.pages[0].asarray()
-        gray = cv2.cvtColor(image[..., :3], cv2.COLOR_RGB2GRAY)
-        del image
-        scale = _PROXY_EDGE / max(gray.shape)
-        proxy = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
-        low, high = np.percentile(proxy, [1, 99.8])
-        gain = 240 / max(high - low, 1)
-        # Match the luminance response used for the reviewed star-field samples.
-        plane = cv2.convertScaleAbs(gray, alpha=gain, beta=-low * gain)
-        while self.planes and self.bytes + plane.nbytes > 1_200_000_000:
-            self.bytes -= self.planes.popitem(last=False)[1].nbytes
-        self.planes[index] = plane
-        self.bytes += plane.nbytes
-        return plane
+def _tile_features(proxy, sift, check):
+    # SIFT doubles its input before constructing a float pyramid. Keep just one
+    # tile's pyramid live. The halo gives boundary features real image context.
+    height, width = proxy.shape
+    locations, strengths, descriptors = [], [], []
+    for y in range(0, height, 384):
+        for x in range(0, width, 384):
+            check()
+            left, top = max(0, x - 32), max(0, y - 32)
+            tile = proxy[top:y + 416, left:x + 416]
+            keys, desc = sift.detectAndCompute(tile, None)
+            if desc is None:
+                continue
+            xy = np.asarray([k.pt for k in keys], np.float32) + np.float32([left, top])
+            core = ((xy >= [x, y]) & (xy < [x + 384, y + 384])).all(axis=1)
+            locations.append(xy[core])
+            strengths.append(np.asarray([k.response for k in keys])[core])
+            descriptors.append(desc[core])
+    if not descriptors:
+        return None
+    best = np.argsort(-np.concatenate(strengths), kind='stable')[:3000]
+    if not len(best):
+        return None
+    desc = np.concatenate(descriptors)[best]
+    desc /= np.maximum(desc.sum(axis=1, keepdims=True), 1)
+    return np.concatenate(locations)[best], np.sqrt(desc, out=desc)
 
 
 def _proxy_features(originals, check, progress):
+    indices = range(len(originals.paths))
+
+    def read(index):
+        check()
+        originals.get_proxy(index)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for number, _ in enumerate(pool.map(read, indices), 1):
+            progress(f'读取原片缩略亮度 · {number}/{len(indices)} 张')
     features = []
     sift = cv2.SIFT_create(nfeatures=3000, contrastThreshold=.012)
-    for index in range(len(originals.paths)):
+    for index in indices:
         check()
         progress(f'提取匹配缩略图特征 · {index + 1}/{len(originals.paths)} 张')
-        plane = originals.get(index)
-        height, width = plane.shape
-        ratio = _PROXY_EDGE / max(width, height)
-        shape = (max(1, round(width * ratio)), max(1, round(height * ratio)))
-        proxy = cv2.resize(plane, shape, interpolation=cv2.INTER_AREA)
-        keypoints, descriptors = sift.detectAndCompute(proxy, None)
-        if descriptors is None:
+        proxy = originals.get_proxy(index)
+        found = _tile_features(proxy, sift, check)
+        if found is None:
             features.append(None)
             continue
-        descriptors = np.sqrt(descriptors / np.maximum(descriptors.sum(axis=1, keepdims=True), 1))
-        xy = np.array([point.pt for point in keypoints], dtype=np.float32)
-        tree = cv2.flann_Index(descriptors, dict(algorithm=1, trees=4))
-        features.append(_ProxyFeatures(xy, descriptors, tree, np.array([width, height]) / shape))
+        scale = np.asarray(originals.source_size(index)) / proxy.shape[::-1]
+        features.append(_ProxyFeatures(*found, scale))
     return features
 
 
-def _candidate(features, pair, ratio, checks, minimum):
+def _candidate(features, pair, tree, ratio, checks, minimum):
     left, right = (features[index] for index in pair)
     if left is None or right is None or len(right.xy) < 2:
         return None
-    indices, distances = right.tree.knnSearch(left.descriptors, 2, params=dict(checks=checks))
+    indices, distances = tree.knnSearch(left.descriptors, 2, params=dict(checks=checks))
     scores = distances[:, 0] / np.maximum(distances[:, 1], 1e-12)
     chosen = np.flatnonzero(scores < ratio * ratio)
     chosen = chosen[np.argsort(scores[chosen])]
@@ -124,39 +126,34 @@ def _candidate(features, pair, ratio, checks, minimum):
 def _candidate_groups(features, pairs, check, progress, *, supplement=False):
     parameters = (.88, 48, 7) if supplement else (.80, 24, 8)
     groups = {}
-    if len(pairs) >= 80:
-        by_target = {}
-        for pair in pairs:
-            by_target.setdefault(pair[1], []).append(pair)
+    by_target = {}
+    for pair in pairs:
+        by_target.setdefault(pair[1], []).append(pair)
 
-        def scan(batch):
-            matches = {}
-            for pair in batch:
-                check()
-                points = _candidate(features, pair, *parameters)
-                if points is not None:
-                    matches[pair] = points
-            return matches
-
-        # Each FLANN index is queried by one worker. Restore serial pair order for fitting.
-        batches = list(by_target.values())
-        stage = '补搜弱连接' if supplement else '快速缩略图匹配'
-        done = 0
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            for batch, found in zip(batches, pool.map(scan, batches)):
-                groups.update(found)
-                done += len(batch)
-                progress(f'{stage} · {done}/{len(pairs)} 对')
-        return {pair: groups[pair] for pair in pairs if pair in groups}
-    for number, pair in enumerate(pairs, 1):
+    def scan(batch):
         check()
-        if number % 40 == 1:
-            stage = '补搜弱连接' if supplement else '快速缩略图匹配'
-            progress(f'{stage} · {number}/{len(pairs)} 对')
-        points = _candidate(features, pair, *parameters)
-        if points is not None:
-            groups[pair] = points
-    return groups
+        right = features[batch[0][1]]
+        if right is None or len(right.xy) < 2:
+            return {}
+        tree = cv2.flann_Index(right.descriptors, dict(algorithm=1, trees=4))
+        matches = {}
+        for pair in batch:
+            check()
+            points = _candidate(features, pair, tree, *parameters)
+            if points is not None:
+                matches[pair] = points
+        return matches
+
+    # Query one index per target and discard it before building the next.
+    batches = list(by_target.values())
+    stage = '补搜弱连接' if supplement else '快速缩略图匹配'
+    done = 0
+    with ThreadPoolExecutor(max_workers=4 if len(pairs) >= 80 else 1) as pool:
+        for batch, found in zip(batches, pool.map(scan, batches)):
+            groups.update(found)
+            done += len(batch)
+            progress(f'{stage} · {done}/{len(pairs)} 对')
+    return {pair: groups[pair] for pair in pairs if pair in groups}
 
 
 def _affine(points, index):
@@ -169,22 +166,39 @@ def _affine(points, index):
     return matrix[:, :2] if matrix is not None else None
 
 
+def _native_patch(image, center, size):
+    x, y = center
+    half = size // 2
+    left, top = int(np.floor(x)) - half, int(np.floor(y)) - half
+    if left < 0 or top < 0 or left + size >= image.shape[1] or top + size >= image.shape[0]:
+        return None
+    window = image[top:top + size + 1, left:left + size + 1].astype(np.float32)
+    return cv2.getRectSubPix(window, (size, size), (x - left, y - top))
+
+
 def _correlate(images, point, matrix, grid, smooth):
     src, dst = images
     x, y, X, Y = point
     gx, gy = grid
     tx = matrix[0, 0]*gx + matrix[0, 1]*gy + X
     ty = matrix[1, 0]*gx + matrix[1, 1]*gy + Y
-    if not smooth and (tx.min() < 0 or tx.max() >= dst.shape[1] - 1
-                       or ty.min() < 0 or ty.max() >= dst.shape[0] - 1):
+    left, top = int(np.floor(tx.min())), int(np.floor(ty.min()))
+    right, bottom = int(np.floor(tx.max())) + 2, int(np.floor(ty.max())) + 2
+    if (left < 0 or top < 0 or right > dst.shape[1] or bottom > dst.shape[0]
+            or max(right - left, bottom - top) >= 32767):
         return None
-    field = cv2.remap(dst, tx.astype('f'), ty.astype('f'), cv2.INTER_LINEAR)
+    window = dst[top:bottom, left:right].astype(np.float32)
+    field = cv2.remap(window, (tx - left).astype('f'), (ty - top).astype('f'), cv2.INTER_LINEAR)
+    patch = _native_patch(src, (x, y), 97 if smooth else 25)
+    if patch is None:
+        return None
     if smooth:
-        patch = cv2.getRectSubPix(src, (97, 97), (x, y))
         patch = cv2.GaussianBlur(patch, (0, 0), 1.5)[25:72, 25:72]
         field = cv2.GaussianBlur(field, (0, 0), 1.5)
-    else:
-        patch = cv2.getRectSubPix(src, (25, 25), (x, y))
+    # Center native values before OpenCV computes float32 products. Otherwise a
+    # large shared sky background can dominate the variance of faint texture.
+    patch = patch - patch.mean()
+    field -= field.mean()
     response = cv2.matchTemplate(field, patch, cv2.TM_CCOEFF_NORMED)
     _, score, _, (u, v) = cv2.minMaxLoc(response)
     if not (0 < u < 14 and 0 < v < 14 and score >= (.55 if smooth else .68) and patch.std() > 1):
@@ -198,7 +212,11 @@ def _weak_match(images, point, matrix, sift, matcher, grid):
     for image, (x, y) in zip(images, point.reshape(2, 2)):
         if not (50 < x < image.shape[1] - 50 and 50 < y < image.shape[0] - 50):
             return None
-        patches.append(cv2.getRectSubPix(image, (97, 97), (x, y)))
+        patch = _native_patch(image, (x, y), 97)
+        low, high = np.percentile(patch, [1, 99.8])
+        # Only SIFT descriptors require 8-bit samples. Scale the small window
+        # locally so a bright foreground elsewhere cannot suppress sky detail.
+        patches.append(np.clip((patch - low) * (255 / max(1, high - low)), 0, 255).astype(np.uint8))
     (ka, da), (kb, db) = [sift.detectAndCompute(patch, None) for patch in patches]
     choices = []
     if da is not None and db is not None and min(len(da), len(db)) >= 2:
@@ -222,18 +240,20 @@ def _refine(groups, originals, check, progress):
     sift = cv2.SIFT_create(contrastThreshold=.012)
     matcher = cv2.BFMatcher()
     kept = {}
-    for weak in (False, True):
-        for number, (pair, candidates) in enumerate(groups.items(), 1):
+    # Group by the first frame and perform both passes while its partner is resident.
+    for number, pair in enumerate(sorted(groups), 1):
+        points = np.asarray(groups[pair])
+        if len(points) < 4:
+            continue
+        check()
+        if number % 20 == 1:
+            progress(f'原片精配 · {number}/{len(groups)} 对')
+        images = [originals.get_full_raw(i) for i in pair]
+        found = []
+        for weak in (False, True):
             check()
-            points = np.asarray(candidates)
-            found = kept.setdefault(pair, [])
-            if len(points) < (4 if weak else 5):
-                continue
             if weak and len(found) >= max(10, len(points) * .65):
-                continue
-            if number % 20 == 1:
-                progress(f'原片{"补配弱连接" if weak else "精配"} · {number}/{len(groups)} 对')
-            images = [originals.get(i) for i in pair]
+                break
             for idx, point in enumerate(points):
                 if weak and any(np.linalg.norm(q[:2] - point[:2]) < 12 for q in found):
                     continue
@@ -249,11 +269,9 @@ def _refine(groups, originals, check, progress):
                     continue
                 if match is not None:
                     found.append(match)
-            if not weak:
-                if len(found) < 5:
-                    del kept[pair]
-                else:
-                    kept[pair] = [np.round(point, 5) for point in found]
+            if not weak and len(found) < 5:
+                found.clear()
+        kept[pair] = found
     return [f'c n{i} N{j} x{x:.5f} y{y:.5f} X{X:.5f} Y{Y:.5f} t0'.encode()
             for (i, j), found in kept.items() if len(found) >= 5 for x, y, X, Y in found]
 
@@ -299,7 +317,7 @@ def _weak_pairs(native, project, count, refined, sizes, check):
             if min(degrees[index] for index in pair) < _MINIMUM_NEIGHBORS and pair not in refined}
     # Use preliminary geometry to find broad overlaps with little control-point support.
     if not refined:
-        return weak, []
+        return weak, [], {}
     probe = _rough_input(project, refined, sizes, check)
     for source_project in dict.fromkeys((probe, project)):
         try:
@@ -308,14 +326,22 @@ def _weak_pairs(native, project, count, refined, sizes, check):
         except ValueError:
             check()
     else:
-        return weak, []
+        return weak, [], {}
     overlaps = {}
+    models = {}
+    grid = _overlap_grid(sizes)
     for i in range(count):
         for k, j in enumerate(index for index in range(count) if index != i):
             w, h = sizes[j]
             xy = targets[i, k]
             inside = ((xy >= [0, 0]) & (xy < [w, h])).all(axis=1)
             overlaps[i, j] = int(inside.sum())
+            if i < j and inside.sum() >= 4:
+                models[i, j] = np.column_stack((grid[i, inside], xy[inside]))
+            elif i > j and inside.sum() >= 4:
+                reverse = np.column_stack((xy[inside], grid[i, inside]))
+                forward = models.get((j, i))
+                models[j, i] = reverse if forward is None else np.vstack((forward, reverse))
     rankings = sorted((min(overlaps[i, j], overlaps[j, i]), (i, j))
                       for i, j in combinations(range(count), 2) if len(refined.get((i, j), ())) < 8)
     selected = Counter()
@@ -328,7 +354,12 @@ def _weak_pairs(native, project, count, refined, sizes, check):
             continue
         selected.update(pair)
         plausible.append((overlap, pair))
-    return weak, plausible
+    return weak, plausible, models
+
+
+def _overlap_grid(sizes):
+    fractions = (.12, .3, .5, .7, .88)
+    return np.asarray([(x, y) for x in fractions for y in fractions]) * sizes[:, None, :]
 
 
 def _overlap_samples(native, project, sizes, *, reduced):
@@ -337,8 +368,7 @@ def _overlap_samples(native, project, sizes, *, reduced):
     native.run('rough', 'autooptimiser', '-a', '-o', rough, project)
     equi = native.modify('rough-equi', rough, '--projection=2', '--fov=360x180',
                          '--canvas=3600x1800', '--crop=0,3600,0,1800')
-    source = np.array([(i, x * w, y * h) for i, (w, h) in enumerate(sizes)
-                       for x in (.12, .3, .5, .7, .88) for y in (.12, .3, .5, .7, .88)])
+    source = [(i, x, y) for i, points in enumerate(_overlap_grid(sizes)) for x, y in points]
     common = native.transform(equi, source).reshape(count, -1, 2)
     if reduced and (not np.isfinite(common).all() or np.any((common == -1).all(axis=(1, 2)))):
         raise ValueError('粗解投影未覆盖全部照片。')
@@ -368,11 +398,80 @@ def _supplement_originals(native, paths, plausible, controls, check, progress):
             controls[pair] = found
 
 
-def prepare_matches(native, paths, project, progress, validate, check):
-    """Build a connected PTO plus the original-photo evidence used for camera fitting."""
+def _sky_seeds(geometry, pair, points):
+    if geometry is None or not len(points):
+        return np.asarray(points)
+    i, j = pair
+    points = np.asarray(points)
+    return points[(geometry._probabilities(i, points[:, :2]) > .75)
+                  & (geometry._probabilities(j, points[:, 2:]) > .75)]
+
+
+def _supplement_stars(originals, models, controls, geometry, check, progress, timings):
+    from .panorama_faint_stars import FaintStarMatcher
+
+    matcher = FaintStarMatcher(originals, masks=geometry.masks if geometry else None, check=check)
+    candidates = []
+    for pair in sorted(models.keys() | controls.keys()):
+        observed = _sky_seeds(geometry, pair, controls.get(pair, ()))
+        predicted = _sky_seeds(geometry, pair, models.get(pair, ()))
+        if len(observed) >= 12 or max(len(observed), len(predicted)) < 4:
+            continue
+        # Prefer weak edges with actual sky correspondences to anchor the search.
+        candidates.append((pair, observed, predicted))
+    candidates.sort(key=lambda item: (len(item[1]) >= 4, len(item[2])), reverse=True)
+    selected = Counter()
+    evidence = {}
+    for pair, observed, predicted in candidates:
+        check()
+        if all(selected[i] >= 2 for i in pair):
+            continue
+        selected.update(pair)
+        progress(f'在原片上核对暗星 · {pair[0] + 1} / {pair[1] + 1}')
+        for seeds in (observed, predicted):
+            if len(seeds) < 4:
+                continue
+            matched = matcher.match(pair, seeds)
+            if len(matched):
+                break
+        else:
+            continue
+        old = np.asarray(controls.get(pair, ())).reshape(-1, 4)
+        # A separately centroided observation of an existing control must not
+        # double its weight in the lens/pose solution.
+        fresh = [p for p in matched if not np.any(np.linalg.norm(old[:, :2] - p[:2], axis=1) < 3)]
+        if fresh and len(old) + len(fresh) >= 5:
+            controls.setdefault(pair, []).extend(fresh)
+            evidence[pair] = fresh
+    if timings is not None:
+        timings.update(matcher.stats)
+        timings['faint_star_controls_added'] = sum(map(len, evidence.values()))
+    return evidence
+
+
+def prepare_matches(native, paths, project, progress, validate, check, *, timings=None):
+    """Prepare controls from the originals and optionally report elapsed stage seconds.
+
+    Concurrent luminance reads count once. The remaining preparation time covers
+    feature extraction, pair search, the overlap probe, refinement and control selection.
+    """
+    if timings is not None:
+        start = perf_counter()
+        previous_read = timings.get('read_and_luminance_s', 0.)
+        timings.setdefault('color_conversion_s', 0.)
+    try:
+        return _prepare_matches(native, paths, project, progress, validate, check, timings)
+    finally:
+        if timings is not None:
+            elapsed = perf_counter() - start
+            read = timings.get('read_and_luminance_s', 0.) - previous_read
+            timings['pair_matching_s'] = timings.get('pair_matching_s', 0.) + elapsed - read
+
+
+def _prepare_matches(native, paths, project, progress, validate, check, timings):
     initial = project.read_bytes()
     rows = initial.splitlines()
-    originals = _Originals(paths)
+    originals = LuminanceReader(paths, timings=timings)
     features = _proxy_features(originals, check, progress)
     pairs = list(combinations(range(len(paths)), 2))
     groups = _candidate_groups(features, pairs, check, progress)
@@ -389,20 +488,26 @@ def prepare_matches(native, paths, project, progress, validate, check):
         geometry_job = pool.submit(load_control_geometry, rows, paths, check_masks, lambda message: None)
         try:
             return _finish_matches(native, paths, project, progress, validate, check, initial, rows,
-                                   originals, features, pairs, controls, geometry_job)
+                                   originals, features, pairs, controls, geometry_job, timings)
         finally:
             stop_masks.set()
 
 
 def _finish_matches(native, paths, project, progress, validate, check, initial, rows,
-                    originals, features, pairs, controls, geometry_job):
-    weak, plausible = _weak_pairs(native, project, len(paths), controls, image_sizes(rows), check)
+                    originals, features, pairs, controls, geometry_job, timings):
+    weak, plausible, models = _weak_pairs(native, project, len(paths), controls, image_sizes(rows), check)
     weak.update(pair for _, pair in plausible)
     weak.update(pair for pair in pairs if pair[1] - pair[0] <= 2 and pair not in controls)
     supplement = _candidate_groups(features, sorted(weak), check, progress, supplement=True)
     for pair, refined in control_groups(_refine(supplement, originals, check, progress)).items():
         if len(refined) > len(controls.get(pair, ())):
             controls[pair] = refined
+    try:
+        geometry = geometry_job.result() if controls or models else None
+    except (ValueError, np.linalg.LinAlgError, cv2.error):
+        check()
+        geometry = None
+    stars = _supplement_stars(originals, models, controls, geometry, check, progress, timings)
     _supplement_originals(native, paths, plausible, controls, check, progress)
     raw = b'\n'.join(rows + control_rows(controls)) + b'\n'
     project.write_bytes(raw)
@@ -414,7 +519,8 @@ def _finish_matches(native, paths, project, progress, validate, check, initial, 
         return None
 
     try:
-        geometry = geometry_job.result()
+        if geometry is None:
+            raise ValueError('没有可用的天空概率图。')
         selected = geometry.select(controls, check)
         project.write_bytes(b'\n'.join(rows + control_rows(selected)) + b'\n')
         validate(project, paths)
@@ -430,6 +536,6 @@ def _finish_matches(native, paths, project, progress, validate, check, initial, 
             project.write_bytes(initial)
             return None
         geometry = None
-    return PreparedControls(controls, geometry)
+    return PreparedControls(controls, geometry, stars)
 
 

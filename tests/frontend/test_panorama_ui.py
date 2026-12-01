@@ -23,6 +23,9 @@ class PanoramaUiTests(unittest.TestCase):
             panel = window._panorama
             sliders = {key: widget for key, (widget, _) in panel.local_sliders.items()}
             self.assertEqual(list(sliders), ["pitch", "roll", "rotation"])
+            for slider in (panel.wrap_slider, panel.rotation_slider, *sliders.values()):
+                with self.subTest(slider=slider.accessibleName()):
+                    self.assertEqual(slider.property("role"), "panoramaParameter")
             for key, slider in sliders.items():
                 for widget in sliders.values():
                     widget.setValue(35)

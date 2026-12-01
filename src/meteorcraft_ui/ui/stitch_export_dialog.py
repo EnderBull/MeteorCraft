@@ -195,7 +195,7 @@ class StitchExportDialog(QDialog):
         if valid:
             width, height = export_size(self._native_size, self._size_options())
             self.dimensions.setText(f"{width} × {height} px")
-            if self._composition is not None:
+            if self._pair_plan or self._composition is not None:
                 try:
                     if self._pair_plan:
                         from meteor_align.formal_meteor_export import requirements
@@ -223,7 +223,7 @@ class StitchExportDialog(QDialog):
                     self.next_button.setEnabled(False)
         else:
             self.dimensions.setText("请输入至少 2 像素的宽度")
-        self._show_row(self.capacity_hint, valid and self._composition is not None)
+        self._show_row(self.capacity_hint, valid and (self._pair_plan is not None or self._composition is not None))
 
     def _update_format(self):
         fmt = self.format.currentData()
