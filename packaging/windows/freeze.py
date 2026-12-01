@@ -14,7 +14,7 @@ from packaging.utils import canonicalize_name
 
 REPO = Path(__file__).resolve().parents[2]
 RECIPE = Path(__file__).resolve().parent
-VERSION = "1.1"
+VERSION = "1.1.1"
 HUGIN_SHA = "045e304ad231cd6db6836f4395940ca65ab67f0d5d9d6bbee936ff0782a611f6"
 
 
@@ -71,6 +71,38 @@ def wanted_dependency(path):
                                  "opengl32sw.dll"}
         return parts[1:3] == ("Qt5", "plugins") and parts[3] in {"imageformats", "iconengines", "platforms", "styles"}
     return True
+
+
+def render_windows_icon(svg, ico):
+    os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    from PIL import Image
+    from PyQt5.QtCore import Qt
+    from PyQt5.QtGui import QGuiApplication, QImage, QPainter
+    from PyQt5.QtSvg import QSvgRenderer
+
+    qt = QGuiApplication([])
+    renderer = QSvgRenderer(str(svg))
+    if not renderer.isValid():
+        raise ValueError(f"Could not render SVG icon: {svg}")
+
+    sizes = [(side, side) for side in (16, 24, 32, 48, 64, 128, 256)]
+    frames = []
+    for width, height in sizes:
+        image = QImage(width * 4, height * 4, QImage.Format_RGBA8888)
+        image.fill(Qt.transparent)
+        painter = QPainter(image)
+        try:
+            painter.setRenderHint(QPainter.Antialiasing)
+            renderer.render(painter)
+        finally:
+            painter.end()
+        pixels = image.constBits().asstring(image.sizeInBytes())
+        frame = Image.frombytes("RGBA", (image.width(), image.height()), pixels)
+        frames.append(frame.resize((width, height), Image.Resampling.LANCZOS))
+
+    frames[-1].save(ico, format="ICO", sizes=sizes, append_images=frames[:-1])
+    if not ico.stat().st_size:
+        raise ValueError(f"Empty Windows icon: {ico}")
 
 
 def freeze(destination):
@@ -154,9 +186,12 @@ def freeze(destination):
     for source in (hugin / "System64").glob("*.dll"):
         copy_vendor(source, app / hugin.relative_to(REPO) / "Hugin/bin" / source.name)
         copy_vendor(source, runtime / source.name)
+    ico = destination / "recipe/MeteorCraft.ico"
+    render_windows_icon(app / "src/meteorcraft_ui/assets/meteorcraft-icon.svg", ico)
     csc = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
     subprocess.run([str(csc), "/nologo", "/target:winexe", "/platform:x64", "/optimize+", "/reference:System.Windows.Forms.dll",
-                    "/out:" + str(app / "MeteorCraft.exe"), str(destination / "recipe/Launcher.cs")], check=True)
+                    "/win32icon:" + str(ico), "/out:" + str(app / "MeteorCraft.exe"),
+                    str(destination / "recipe/Launcher.cs")], check=True)
     subprocess.run([str(runtime / "python.exe"), "-I", "-B", "-c",
                     "from meteorcraft_ui.app import ProjectController; import meteor_align.project, "
                     "meteor_align.desktop_stitch, meteor_align.auto_target_sky, meteor_align.stitch_meteor, rawpy"],

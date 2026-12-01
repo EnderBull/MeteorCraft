@@ -1,4 +1,4 @@
-"""Build a per-user x64 MSI from a verified 1.1 freeze. Requires CPython 3.10 x64."""
+"""Build a per-user x64 MSI from a verified 1.1.1 freeze. Requires CPython 3.10 x64."""
 import ctypes
 import hashlib
 import json
@@ -40,6 +40,10 @@ def build(freeze, output):
     if output.exists() or struct.calcsize("P") != 8:
         raise ValueError("Use an empty output filename and a 64-bit build interpreter")
     manifest = json.loads((freeze / "manifest.json").read_text("utf8"))
+    ico_key = "recipe/MeteorCraft.ico"
+    ico_path = freeze / ico_key
+    if ico_key not in manifest["files"] or not ico_path.is_file() or not ico_path.stat().st_size:
+        raise ValueError(f"Missing frozen icon: {ico_key}")
     payload = freeze / "payload"
     files = sorted(p for p in payload.rglob("*") if p.is_file())
     actual = {p.relative_to(freeze).as_posix() for p in files}
@@ -50,7 +54,7 @@ def build(freeze, output):
         if not path.is_relative_to(freeze) or digest(path) != sha:
             raise ValueError(f"Frozen input changed: {key}")
     version = manifest["version"]
-    if version != "1.1":
+    if version != "1.1.1":
         raise ValueError("Unexpected release version")
     output.parent.mkdir(parents=True, exist_ok=True)
     db = msilib.init_database(str(output), schema, "MeteorCraft "+version, guid(version), version, "MeteorCraft")
@@ -60,7 +64,10 @@ def build(freeze, output):
     info.Persist()
     def rows(table, values):
         msilib.add_data(db, table, values)
-    rows("Property", [("UpgradeCode",guid("family")),("ARPNOMODIFY","1"),("DefaultUIFont","AppFont")])
+    icon_name = "MeteorCraft.ico"
+    rows("Icon", [(icon_name, msilib.Binary(str(ico_path)))])
+    rows("Property", [("UpgradeCode",guid("family")),("ARPNOMODIFY","1"),("DefaultUIFont","AppFont"),
+                      ("ARPPRODUCTICON",icon_name)])
     rows("Property", [("SecureCustomProperties", "OLDERPRODUCTS;NEWERPRODUCTS")])
     rows("Upgrade", [(guid("family"), None, version, None, 1, None, "OLDERPRODUCTS"),
                      (guid("family"), version, None, None, 2, None, "NEWERPRODUCTS")])
@@ -69,14 +76,16 @@ def build(freeze, output):
     rows("TextStyle",[("AppFont","Segoe UI",9,None,0)])
     rows("Directory",[("TARGETDIR",None,"SourceDir"),("LocalAppDataFolder","TARGETDIR","."),
                       ("ProgramsDir","LocalAppDataFolder","Programs"),("INSTALLDIR","ProgramsDir","METEOR~1|MeteorCraft"),
-                      ("ProgramMenuFolder","TARGETDIR",".")])
+                      ("ProgramMenuFolder","TARGETDIR","."),("DesktopFolder","TARGETDIR",".")])
     rows("Feature",[("Application",None,"MeteorCraft "+version,"Panorama and meteor desktop application",1,1,"INSTALLDIR",0)])
+    rows("AdminExecuteSequence", sequence.AdminExecuteSequence)
     rows("InstallExecuteSequence", [(action, condition, {"RemoveExistingProducts": 1510, "LaunchConditions": 300}.get(action, position))
                                     for action, condition, position in sequence.InstallExecuteSequence])
     rows("InstallUISequence",[("FindRelatedProducts",None,200),("LaunchConditions",None,300),("CostInitialize",None,800),("FileCost",None,900),("CostFinalize",None,1000),
                               ("Welcome","NOT Installed",1100),("ExecuteAction",None,1300)])
-    dialog = msilib.Dialog(db,"Welcome",50,50,305,104,3,"MeteorCraft 1.1 Setup","Install","Install","Cancel")
-    dialog.text("Description",12,14,280,46,3,"Install MeteorCraft 1.1 (64-bit) for this Windows user. Open MeteorCraft from the Start menu after setup.")
+    dialog = msilib.Dialog(db,"Welcome",50,50,305,104,3,f"MeteorCraft {version} Setup","Install","Install","Cancel")
+    dialog.text("Description",12,14,280,46,3,
+                f"Install MeteorCraft {version} (64-bit) for this Windows user. Setup creates Start menu and Desktop shortcuts.")
     dialog.pushbutton("Install",155,70,65,20,3,"Install","Cancel").event("EndDialog","Return")
     dialog.pushbutton("Cancel",226,70,65,20,3,"Cancel","Install").event("EndDialog","Exit")
     directories = {payload:"INSTALLDIR"}
@@ -119,9 +128,13 @@ def build(freeze, output):
             cabinet.append((str(path),ident))
             batch_bytes += size
         store_cabinet(Path(scratch),len(files))
-    rows("Shortcut",[("StartMeteorCraft","ProgramMenuFolder","METEOR~1|MeteorCraft 1.1",components["INSTALLDIR"],
-                      "[INSTALLDIR]MeteorCraft.exe",None,None,None,None,None,1,"INSTALLDIR")])
+    shortcuts = [("StartMeteorCraft", "ProgramMenuFolder", f"METEOR~1|MeteorCraft {version}"),
+                 ("DesktopMeteorCraft", "DesktopFolder", "METEOR~2|MeteorCraft")]
+    rows("Shortcut", [(shortcut, folder, name, components["INSTALLDIR"], "[INSTALLDIR]MeteorCraft.exe",
+                       None, None, None, icon_name, 0, 1, "INSTALLDIR")
+                      for shortcut, folder, name in shortcuts])
     db.Commit()
+    db.Close()
 
 
 if __name__ == "__main__":

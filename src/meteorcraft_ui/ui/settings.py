@@ -311,6 +311,7 @@ class SettingsPage(QWidget):
         space.setContentsMargins(0, 0, 0, 0)
         space.setSpacing(10)
         card, box = _card("关于 MeteorCraft")
+        box.addWidget(label("作者 门涯 · 愿每一道划过夜空的微光都被妥善留存。", wrap=True))
         box.addWidget(label(f"版本 {__version__}"))
         box.addWidget(label("星空全景拼接与流星合成", "caption"))
         actions = QHBoxLayout()

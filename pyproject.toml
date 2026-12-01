@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "meteorcraft"
-version = "1.1"
+version = "1.1.1"
 description = "MeteorCraft 星空接片与流星对齐桌面工具"
 requires-python = ">=3.10,<3.11"
 dependencies = [

@@ -1,19 +1,31 @@
+<p align="center"><img src="./src/meteorcraft_ui/assets/meteorcraft-icon.svg" width="72" height="72" alt="MeteorCraft" /></p>
+<h1 align="center">MeteorCraft</h1>
+
+<p align="center">银河全景拼接与流星合成</p>
 <p align="center">
   <a href="./README.md">English</a> · <strong>简体中文</strong>
 </p>
 
-# MeteorCraft
-
 MeteorCraft 是面向星空摄影师的 Windows 桌面工具。你可以在纯中性灰的暗色工作台上拼接银河全景，将不同时刻拍到的流星对齐到同一片星空，再分别导出底图、流星层和合成图。原片只读，从导入到导出均可在本地离线完成。
+
+## 实片效果展示
+
+<img src="./docs/images/panorama-meteor-composite.jpg" width="100%" alt="敦煌石柱上空的银河与流星轨迹" />
+
+*360° 银河全景与多帧流星对齐合成实片效果（素材来源：Roger_Niu）*
+
+| 100% 局部 · 星点对齐与流星融合（左：底图 / 右：合成后） | 100% 局部 · 前景天空遮罩遮挡（左：遮罩前 / 右：应用遮罩后） |
+| --- | --- |
+| ![左侧为星空底图，右侧为流星对齐合成效果](./docs/images/meteor-blend-100pct.jpg) | ![左侧为两条流星轨迹穿过前景柱体，右侧为应用天空遮罩后的遮挡效果](./docs/images/meteor-occlusion-100pct.jpg) |
 
 ## 下载安装（推荐）
 
-在本仓库的 **[Releases](https://github.com/menh6306-cyber/MeteorCraft/releases)** 页面下载 Windows 64 位独立安装包 **`MeteorCraft-1.1-windows-x64.msi`**。安装包内置 Python、Qt、拼接工具和运行资源，双击安装后从开始菜单打开 **MeteorCraft 1.1**。已验证从 1.0 升级。此版本未做数字签名。
+在本仓库的 **[Releases](https://github.com/menh6306-cyber/MeteorCraft/releases)** 页面下载 Windows 64 位独立安装包 **`MeteorCraft-1.1.1-windows-x64.msi`**。双击安装 **MeteorCraft 1.1.1**，安装包内置 Python、Qt、拼接工具和运行资源，并会在开始菜单和桌面创建快捷方式。安装包支持从 1.0 和 1.1 升级，已实测从 1.1 升级。此版本未做数字签名。
 
 同一 Release 附有 `SHA256SUMS.txt`。在下载目录打开 PowerShell，运行以下命令，将结果与校验文件中 **MSI 文件名对应的那一行** 比对：
 
 ```powershell
-Get-FileHash .\MeteorCraft-1.1-windows-x64.msi -Algorithm SHA256
+Get-FileHash .\MeteorCraft-1.1.1-windows-x64.msi -Algorithm SHA256
 ```
 
 ## 核心功能

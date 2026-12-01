@@ -1,19 +1,31 @@
+<p align="center"><img src="./src/meteorcraft_ui/assets/meteorcraft-icon.svg" width="72" height="72" alt="MeteorCraft" /></p>
+<h1 align="center">MeteorCraft</h1>
+
+<p align="center">Milky Way panoramas and meteor compositing</p>
 <p align="center">
   <strong>English</strong> · <a href="./README.zh-CN.md">简体中文</a>
 </p>
 
-# MeteorCraft
-
 MeteorCraft is a Windows desktop application for nightscape and astrophotographers. In a pure neutral-grey dark workspace, you can stitch Milky Way panoramas, align meteors captured across different frames onto the same sky, and export the panorama base, transparent meteor layer, and final composite separately. Original files remain strictly read-only, and the entire workflow runs locally offline.
+
+## Showcase
+
+<img src="./docs/images/panorama-meteor-composite.jpg" width="100%" alt="Milky Way and meteor trails above the stone pillars in Dunhuang" />
+
+*A real 360° Milky Way panorama with meteors aligned and composited in MeteorCraft (sample footage courtesy of Roger_Niu).*
+
+| 100% Detail · Star Alignment & Blending (Before / After) | 100% Detail · Foreground Sky Mask Occlusion (Before / After) |
+| --- | --- |
+| ![Base star field on the left and aligned meteor composite on the right](./docs/images/meteor-blend-100pct.jpg) | ![Two meteor trails crossing foreground pillars on the left and masked by the pillars on the right](./docs/images/meteor-occlusion-100pct.jpg) |
 
 ## Download & Install (Recommended)
 
-Download the standalone Windows 64-bit installer **`MeteorCraft-1.1-windows-x64.msi`** from the **[Releases](https://github.com/menh6306-cyber/MeteorCraft/releases)** page. The installer bundles Python, Qt, stitching tools, and runtime resources—double-click to install and launch **MeteorCraft 1.1** from the Start Menu. Upgrading from 1.0 is verified. Note that this release is not code-signed.
+Download the standalone Windows 64-bit installer **`MeteorCraft-1.1.1-windows-x64.msi`** from the **[Releases](https://github.com/menh6306-cyber/MeteorCraft/releases)** page. Double-click the installer to install **MeteorCraft 1.1.1** with its bundled Python, Qt, stitching tools, and runtime resources. Setup creates shortcuts in the Start menu and on the Desktop. The installer supports upgrades from 1.0 and 1.1, and upgrades from 1.1 were tested. This release is unsigned.
 
 Each release includes `SHA256SUMS.txt`. Open PowerShell in your download folder and run the following command to compare the hash against the corresponding MSI entry:
 
 ```powershell
-Get-FileHash .\MeteorCraft-1.1-windows-x64.msi -Algorithm SHA256
+Get-FileHash .\MeteorCraft-1.1.1-windows-x64.msi -Algorithm SHA256
 ```
 
 ## Key Features

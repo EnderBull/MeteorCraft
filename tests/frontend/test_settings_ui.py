@@ -8,13 +8,17 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt5.QtCore import QCoreApplication, QEvent, QObject
+from PyQt5.QtCore import QCoreApplication, QEvent, QObject, Qt
+from PyQt5.QtGui import QImage, QPainter
+from PyQt5.QtSvg import QSvgRenderer
 from PyQt5.QtTest import QSignalSpy, QTest
 from PyQt5.QtWidgets import QApplication, QDialog, QLabel, QPushButton
 
+from meteorcraft_ui import __version__
 from meteorcraft_ui.qt_runtime import prepare_qt
 from meteorcraft_ui.settings import SettingsController
 from meteorcraft_ui.ui.theme import apply_theme
+from meteorcraft_ui.ui.widgets import BRAND_ASSET
 from meteorcraft_ui.ui.window import MainWindow
 
 
@@ -74,6 +78,41 @@ class SettingsUiTests(unittest.TestCase):
         self.page.save_button.click()
         self.assertEqual(list(preferences), [[{"performance_mode": "custom", "max_workers": 2, "logs_mb": 160}]])
         self.assertEqual(len(saved), 0)
+
+    def test_about_author_credit_and_brand_icon(self):
+        self.window._nav_buttons["settings"].click()
+        self.page.sections["about"].click()
+        labels = self.page.pages.currentWidget().findChildren(QLabel)
+        headings = [item for item in labels if item.text() == "关于 MeteorCraft"]
+        self.assertEqual(len(headings), 1)
+        card_layout = headings[0].parentWidget().layout()
+        author = card_layout.itemAt(1).widget()
+        self.assertIsInstance(author, QLabel)
+        self.assertTrue(author.isVisible())
+        self.assertTrue(author.wordWrap())
+        self.assertEqual(author.text(), "作者 门涯 · 愿每一道划过夜空的微光都被妥善留存。")
+        self.assertEqual(card_layout.itemAt(2).widget().text(), f"版本 {__version__}")
+
+        renderer = QSvgRenderer(str(BRAND_ASSET))
+        self.assertTrue(renderer.isValid())
+        image = QImage(60, 60, QImage.Format_ARGB32_Premultiplied)
+        image.fill(Qt.transparent)
+        painter = QPainter(image)
+        try:
+            renderer.render(painter)
+        finally:
+            painter.end()
+
+        # Sample the main meteor head and search its trail above the horizon.
+        head = image.pixelColor(15, 33)
+        self.assertEqual(head.alpha(), 255)
+        self.assertGreaterEqual(min(head.red(), head.green(), head.blue()), 245)
+        trail = [image.pixelColor(x, y) for y in range(19, 33) for x in range(19, 36)]
+        self.assertTrue(any(
+            pixel.alpha() == 255 and pixel.red() >= 160
+            and pixel.red() - pixel.green() >= 15 and pixel.green() - pixel.blue() >= 15
+            for pixel in trail
+        ), "The main meteor trail should contain opaque amber pixels")
 
     def test_export_logs_replaces_feedback_and_saves_only_when_requested(self):
         owner = QObject()
