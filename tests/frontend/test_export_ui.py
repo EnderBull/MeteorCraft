@@ -39,7 +39,7 @@ class ExportUiTests(unittest.TestCase):
 
     def setUp(self):
         self.window = MainWindow()
-        self.window.show_project("检查与导出", "export-ui-test.json", False, "export")
+        self.window.show_project("检查与导出", "export-ui-test.mcproj", False, "export")
         self.window.show()
         self.page = self.window._export
         self.app.processEvents()

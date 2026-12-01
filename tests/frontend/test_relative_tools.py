@@ -12,6 +12,7 @@ import numpy as np
 import tifffile
 from PyQt5 import QtCore, QtTest, QtWidgets
 
+from tests.frontend.package_fixture import read_project, write_project
 from meteorcraft_ui.application import relative_tools as actions
 from meteorcraft_ui.application.session import ProjectError, ProjectSession
 from meteorcraft_ui.backend.project import ProjectBackend
@@ -36,7 +37,7 @@ class RelativeToolsTest(unittest.TestCase):
         method = backend._verified_imports(("batch_solver",))["batch_solver"].PROFILE_FALLBACK_METHOD
         with TemporaryDirectory(dir=os.environ.get("METEOR_RELATIVE_TEST_ROOT")) as tmp:
             root = Path(tmp)
-            path = root / "project.json"
+            path = root / "project.mcproj"
             groups = [{"id": key, "name": key, "anchor_id": None} for key in ("old", "new", "other")]
             sources = []
             for name, group in (("target", "old"), ("peer", "old"), ("reference", "new"), ("unrelated", "other")):
@@ -44,7 +45,7 @@ class RelativeToolsTest(unittest.TestCase):
                 sources.append(dict(id=name, path=f"{name}.tif", usage="base", group_id=group, content_role="sky"))
             journal = {row["id"]: dict(id=row["id"], method=method, status="failed") for row in sources}
             journal["target-blind"] = dict(id="target", method="blind", status="failed")
-            backend.save(path, dict(schema_version=1, groups=groups, sources=sources, auto_attempts_v2=journal))
+            write_project(path, dict(schema_version=1, groups=groups, sources=sources, auto_attempts_v2=journal))
             session = ProjectSession(backend._root)
             try:
                 session.open(path)
@@ -60,7 +61,7 @@ class RelativeToolsTest(unittest.TestCase):
                 self.assertNotIn("last_catalog_solve", followup["snapshot"]["sources"][0])
                 self.assertEqual(set(followup["snapshot"]["auto_attempts_v2"]), {"target-blind", "unrelated"})
                 session.save()
-                persisted = json.loads(path.read_text(encoding="utf-8"))
+                persisted = read_project(path)
                 self.assertEqual(set(persisted["auto_attempts_v2"]), {"target-blind", "unrelated"})
             finally:
                 session.close()
@@ -137,8 +138,8 @@ class RelativeToolsTest(unittest.TestCase):
             for name in ("disabled", "meteor", "unselected"):
                 photos[name] = root / f"{name}.tif"
                 tifffile.imwrite(photos[name], np.zeros((40, 60, 3), np.uint16), photometric="rgb")
-            path = root / "project.json"
-            backend.save(path, dict(schema_version=1, sources=[
+            path = root / "project.mcproj"
+            write_project(path, dict(schema_version=1, sources=[
                 dict(id="disabled", path=photos["disabled"].name, usage="base", base_enabled=False,
                      meteor_enabled=False),
                 dict(id="meteor", path=photos["meteor"].name, usage="meteor", meteor_enabled=True),
@@ -162,7 +163,7 @@ class RelativeToolsTest(unittest.TestCase):
                     "kind": "solve", "state": "completed", "items": [],
                 })["state"], "stale")
                 session.save()
-                document = json.loads(path.read_text(encoding="utf-8"))
+                document = read_project(path)
                 disabled, meteor, unselected = document["sources"]
                 self.assertEqual((disabled["usage"], disabled["base_enabled"], disabled["meteor_enabled"]),
                                  ("both", False, True))
@@ -187,14 +188,14 @@ class RelativeToolsTest(unittest.TestCase):
         backend = ProjectBackend(Path(__file__).resolve().parents[2])
         with TemporaryDirectory(dir=os.environ.get("METEOR_RELATIVE_TEST_ROOT")) as tmp:
             root = Path(tmp)
-            path = root / "project.json"
+            path = root / "project.mcproj"
             groups = [{"id": key, "name": name} for key, name in (("east", "东机位"), ("west", "西机位"))]
             sources = []
             for name, group in (("one", "east"), ("two", "east"), ("three", "west")):
                 tifffile.imwrite(root / f"{name}.tif", np.zeros((40, 60, 3), np.uint16), photometric="rgb")
                 sources.append(dict(id=name, path=f"{name}.tif", usage="both", group_id=group,
                                     content_role="sky", role_confirmed_by="user"))
-            backend.save(path, dict(schema_version=1, groups=groups, sources=sources))
+            write_project(path, dict(schema_version=1, groups=groups, sources=sources))
             session = ProjectSession(backend._root)
             session.open(path)
             window = MainWindow()
@@ -229,7 +230,7 @@ class RelativeToolsTest(unittest.TestCase):
                                  [page.remove_materials_action.text(), page.relink_material_action.text()])
                 self.assertEqual(menu_entries(QtCore.QPoint(-1,-1)), ["查看上次导入报告…"])
                 session.save()
-                document = json.loads(path.read_text(encoding="utf-8"))
+                document = read_project(path)
                 self.assertEqual([row["content_role"] for row in document["sources"]],
                                  ["sky", "sky", "sky"])
             finally:
@@ -244,8 +245,8 @@ class RelativeToolsTest(unittest.TestCase):
         image_paths = [root / f"{name}.tif" for name in (*source_names, "reference")]
         original = [hashlib.sha256(p.read_bytes()).digest() for p in image_paths]
         polygon = [[55, 58], [95, 57], [90, 74], [53, 75]]
-        project_path = root / "project.json"
-        backend.save(project_path, {
+        project_path = root / "project.mcproj"
+        write_project(project_path, {
             "schema_version": 1, "reference": "reference.tif",
             "sources": [{"id": name, "path": f"{name}.tif", "usage": "meteor",
                          "polygons": [polygon] if name != "outside-group" else [],

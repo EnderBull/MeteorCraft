@@ -49,7 +49,7 @@ class NewProjectDialog(QDialog):
         form.addRow("保存位置", directory_row)
         layout.addLayout(form)
 
-        help_text = QLabel("将创建 .json 工程文件与同名 _files 文件夹，原片不会复制。")
+        help_text = QLabel("将创建单个 .mcproj 工程文件，原片保留在原位置。")
         help_text.setProperty("role", "caption")
         help_text.setWordWrap(True)
         layout.addWidget(help_text)

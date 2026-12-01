@@ -45,6 +45,7 @@ class StitchPublicationTests(unittest.TestCase):
         controller = Mock()
         controller.controls = "", "auto", 40
         controller.composition = controller.outcome = None
+        controller._display_outcome.side_effect = lambda: StitchController._display_outcome(controller)
         controller.owner.busy = True
         StitchController.busy_changed(controller, True)
         controller.page.update.assert_not_called()

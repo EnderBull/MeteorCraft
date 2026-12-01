@@ -49,7 +49,7 @@ def inspect_image(session, path, *, allow_associated=True):
 
 def _save_preview_asset(root, pixels, suffix):
     from tempfile import NamedTemporaryFile
-    _plain_path(root).mkdir(parents=True, exist_ok=True)
+    _plain_path(root).mkdir(exist_ok=True)
     digest = hashlib.sha256(pixels).hexdigest()
     path = _plain_path(root / (digest + suffix))
     if path.exists():
@@ -69,7 +69,7 @@ def _save_preview_asset(root, pixels, suffix):
 
 
 def save_preview_ownership(session, record, seams, composition, pixels):
-    root = session.path.with_name(session.path.stem + "_files") / "panoramas"
+    root = session.files_dir / "panoramas"
     asset = _save_preview_asset(root, seams.serialize(composition, pixels), ".npz")
     record["preview_ownership"] = session._backend.signature(asset)
 
@@ -77,7 +77,10 @@ def save_preview_ownership(session, record, seams, composition, pixels):
 def generated_image(session, captured, pixels, composition=None, source_signatures=()):
     """Keep the approved preview's original TIFF when the user adopts it."""
     from tempfile import NamedTemporaryFile
-    root = captured[1].with_name(captured[1].stem + "_files") / "panoramas"
+    with session._mutex:
+        if captured[1] != session.path or (captured[0] is not None and captured[0] is not session.material_token):
+            raise ProjectError("工程已变化，请重新生成底图。")
+        root = session.files_dir / "panoramas"
     path = _save_preview_asset(root, pixels, ".tif")
     record = inspect_image(session, path, allow_associated=False)
     record["flavor"] = "desktop_stitch"

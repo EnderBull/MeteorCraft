@@ -6,10 +6,12 @@ import os
 from pathlib import Path
 from uuid import uuid4
 
-from ..backend.preparation import mapping, material_role
+from ..backend.preparation import _plain_path, mapping, material_role
 from .manual import validate_polygon
 from .preparation import changed_purposes
-from .session import ProjectError, _read_file
+from .project_package import read_document
+from .recovery import project_signature
+from .session import ProjectError
 from .regional_model_validation import validate_import
 
 
@@ -25,14 +27,15 @@ def _check_current(session, captured):
     token, path, project = captured
     active = session._active
     if (active is None or active.material_token is not token or active.path != path
-            or active.loaded != project or _read_file(path)[1] != active.signature):
+            or active.loaded != project or project_signature(path) != active.signature):
         raise ProjectError("工程已变化，请重新开始。")
     return active
 
 
 def check_current(session, captured):
+    """Return the current workspace after checking the captured project."""
     with session._mutex:
-        _check_current(session, captured)
+        return _check_current(session, captured).files_dir
 
 
 def _source(captured, source_id):
@@ -156,8 +159,9 @@ def reuse_models(session, captured, path, include_roles, cancelled):
     path = Path(path).resolve(strict=True)
     if path == captured[1]:
         raise ProjectError("请选择另一个工程。")
+    files = check_current(session, captured)
     astrometry = backend._verified_imports(("astrometry",))["astrometry"]
-    previous = backend.load(path)
+    previous = backend.load_document(read_document(path), path.parent)
     by_path = {}
     for source in previous["sources"]:
         by_path.setdefault(Path(source["path"]), []).append(source)
@@ -196,7 +200,15 @@ def reuse_models(session, captured, path, include_roles, cancelled):
                 backend.preparation._check_model(effective, record)
                 # A model can be reopened from this payload even if its old JSON is moved.
                 record["reused_from_project"] = str(path)
-                record["origin"] = str((path.parent / (record.get("origin") or path)).resolve())
+                origin = record.get("origin") or str(path)
+                if origin.startswith("files/"):
+                    models = _plain_path(files / "models")
+                    models.mkdir(exist_ok=True)
+                    model_path = models / (uuid4().hex + ".json")
+                    backend.save(model_path, record["payload"])
+                    record["origin"] = str(model_path)
+                else:
+                    record["origin"] = str((path.parent / origin).resolve())
                 json.dumps(record, allow_nan=False)
                 updates["astrometry"] = record
                 updates["last_catalog_solve"] = {

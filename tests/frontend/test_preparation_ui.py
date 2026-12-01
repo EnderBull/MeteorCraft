@@ -31,7 +31,7 @@ class PreparationUiTests(unittest.TestCase):
 
     def setUp(self):
         self.window = MainWindow()
-        self.window.show_project("准备底图", "preparation-test.json", False)
+        self.window.show_project("准备底图", "preparation-test.mcproj", False)
         self.window.show()
         self.app.processEvents()
         self.page = self.window._materials

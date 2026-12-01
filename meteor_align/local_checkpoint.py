@@ -27,9 +27,9 @@ def plain_checkpoint_path(path):
 
 class LocalCheckpoint:
     def __init__(self,folder,recipe,settings,dependencies,*,strict_resume=False):
-        from .storage import persistent_path
-        self.folder=plain_checkpoint_path(persistent_path(Path(folder).absolute()))
-        self.array_folder=plain_checkpoint_path(persistent_path(self.folder/'frames'))
+        from .storage import task_data_path
+        self.folder=plain_checkpoint_path(task_data_path(Path(folder).absolute()))
+        self.array_folder=plain_checkpoint_path(task_data_path(self.folder/'frames'))
         if strict_resume and (not self.folder.is_dir() or not self.array_folder.is_dir()):
             raise ValueError('缺少原任务检查点目录，需重新计算')
         self.folder.mkdir(parents=True,exist_ok=True)

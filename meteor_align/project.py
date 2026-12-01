@@ -99,9 +99,14 @@ def save_project(path, project):
 def load_project(path):
     path = Path(path).resolve()
     data = json.loads(path.read_text(encoding='utf-8'))
+    return load_project_data(data, path.parent)
+
+
+def load_project_data(data, directory):
+    """Normalize a freshly decoded project using its original input directory."""
     if data.get('schema_version') != 1 or not isinstance(data.get('sources'), list):
         raise ValueError('不支持的项目格式或版本')
-    data['reference'] = str((path.parent / data['reference']).resolve()) if data.get('reference') else ''
+    data['reference'] = str((directory / data['reference']).resolve()) if data.get('reference') else ''
     stitch_identity = None
     missing_preview = None
     if any(item.get('stitch_alignment') is not None for item in data['sources']):
@@ -125,9 +130,9 @@ def load_project(path):
         if not isinstance(item.get('id'), str) or item['id'] in ids or any(c in item['id'] for c in '<>:"/\\|?*') or item['id'] in ('', '.', '..'):
             raise ValueError('素材名称无效或重复')
         ids.add(item['id'])
-        item['path'] = str((path.parent / item['path']).resolve())
+        item['path'] = str((directory / item['path']).resolve())
         if item.get('original_path'):
-            item['original_path'] = str((path.parent / item['original_path']).resolve())
+            item['original_path'] = str((directory / item['original_path']).resolve())
         item.setdefault('enabled', True)
         item.setdefault('polygons', [])
         item.setdefault('feather_px', 12)

@@ -9,7 +9,7 @@ sys.path.insert(0, str(ROOT))
 
 from meteor_align.meteor_pipeline import run
 from meteor_align.project import save_project
-from meteor_align.storage import persistent_path
+from meteor_align.storage import task_data_path
 
 
 def progress(message):
@@ -38,7 +38,7 @@ def main(request_path, output):
 
 
 if __name__ == "__main__":
-    output = persistent_path(Path(sys.argv[2]))
+    output = task_data_path(Path(sys.argv[2]))
     try:
         main(Path(sys.argv[1]), output)
     except Exception as error:

@@ -56,7 +56,7 @@ class MeteorControllerTests(unittest.TestCase):
         owner.window._meteors = MeteorPage(owner.window)
         for name in ("set_meteor_preview", "set_meteor_task_result", "set_meteor_context", "show_error"):
             setattr(owner.window, name, Mock())
-        owner.session = SimpleNamespace(path=root / "test.json", material_token=object())
+        owner.session = SimpleNamespace(path=root / "test.mcproj", material_token=object())
         owner.processing = SimpleNamespace(start=Mock())
         owner.busy = False
         owner.tasks = SimpleNamespace(running=False)

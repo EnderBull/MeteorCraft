@@ -1,8 +1,6 @@
 """Persist the meteor review separately from base geometry and manual regions."""
 
 import copy
-import hashlib
-import json
 
 from ..backend.preparation import mapping
 from .manual import manual_index
@@ -59,9 +57,9 @@ def review_binding(project, backend):
                 "calibration_sky_region", "astrometry",
             )
         ] + [identity])
-    data = [reference, sources, project.get("catalog_solver_settings")]
-    encoded = json.dumps(data, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
-    return hashlib.sha256(encoded.encode("ascii")).hexdigest()
+    # Keep the signed inputs themselves so the package can rebind embedded
+    # models along with their review. External source signatures stay exact.
+    return copy.deepcopy([reference, sources, project.get("catalog_solver_settings")])
 
 
 def review_status(project, backend):

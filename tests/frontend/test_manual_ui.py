@@ -26,7 +26,7 @@ class ManualUiTests(unittest.TestCase):
 
     def setUp(self):
         self.window = MainWindow()
-        self.window.show_project("手工选区", "manual-ui-test.json", False, "meteors")
+        self.window.show_project("手工选区", "manual-ui-test.mcproj", False, "meteors")
         self.window.show()
         self.page = self.window._meteors
         self.frame = {"id": "photo", "usage": "meteor", "path": "F:/Images/sky.tif", "polygons": []}

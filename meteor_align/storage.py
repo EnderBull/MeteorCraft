@@ -209,10 +209,22 @@ def persistent_path(path):
     return path
 
 
+def task_data_path(path):
+    """Allow task data in a managed project's files directory or outside the cache."""
+    path = Path(path)
+    workspaces = cache_root() / CACHE_FOLDERS["cache"] / "project-workspaces"
+    if path.is_relative_to(workspaces):
+        parts = path.relative_to(workspaces).parts
+        if len(parts) < 2 or parts[1] != "files" or path.resolve() != path:
+            raise ValueError(f"工程工作目录无效：{path}")
+        return path
+    return persistent_path(path)
+
+
 def task_root():
     value = os.environ.get("METEOR_PROJECT_DATA")
-    path = persistent_path(Path(value) if value else settings_home() / "unsaved-project")
-    persistent_path(path / "outputs").mkdir(parents=True, exist_ok=True)
+    path = task_data_path(Path(value) if value else settings_home() / "unsaved-project")
+    task_data_path(path / "outputs").mkdir(parents=True, exist_ok=True)
     return path
 
 
@@ -718,6 +730,6 @@ def log_event(message):
 
 
 def scratch_root():
-    path = persistent_path(task_root() / "tasks")
-    persistent_path(path / "outputs").mkdir(parents=True, exist_ok=True)
+    path = task_data_path(task_root() / "tasks")
+    task_data_path(path / "outputs").mkdir(parents=True, exist_ok=True)
     return path

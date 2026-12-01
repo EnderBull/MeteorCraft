@@ -1,9 +1,9 @@
 """Verify intake reevaluation and persistence with small TIFFs and injected catalog outcomes."""
 
-import json
 from unittest import TestCase
 from unittest.mock import patch
 
+from tests.frontend.package_fixture import read_project
 import test_preparation_session
 
 
@@ -102,7 +102,7 @@ class IntakeEvidenceTest(TestCase):
                 self.assertEqual(self._run()["counts"], {"review": 1})
             self.assertEqual(self._run()["counts"], {"review": 1})
             factory.return_value.solve.assert_called_once()
-        raw = json.loads(self.path.read_text(encoding="utf-8"))["sources"][0]
+        raw = read_project(self.path)["sources"][0]
         self.assertNotIn("astrometry", raw)
         self.assertNotIn("last_catalog_solve", raw)
         self.assertNotIn("_provisional_sky", raw)

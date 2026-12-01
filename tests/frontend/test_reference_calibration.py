@@ -83,7 +83,12 @@ class ReferenceCalibrationTests(unittest.TestCase):
         self.session.save()
         self.session.close()
         self.session.open(self.path)
-        self.assertEqual(base_record(self.session.project, self.session._backend), model)
+        restored = base_record(self.session.project, self.session._backend)
+        saved_origin = Path(restored["origin"])
+        self.assertTrue(saved_origin.is_relative_to(self.session.files_dir))
+        self.assertEqual(saved_origin.name, origin.name)
+        self.assertTrue(saved_origin.is_file())
+        self.assertEqual(restored, {**model, "origin": str(saved_origin)})
         self.assertEqual(image.read_bytes(), contents)
 
     def test_holdout_failure_cancel_and_changed_input_do_not_apply(self):

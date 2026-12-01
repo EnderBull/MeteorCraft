@@ -38,7 +38,7 @@ class MaterialsUiTests(unittest.TestCase):
     def setUp(self):
         self.window = MainWindow()
         self.window.resize(1280, 800)
-        self.window.show_project("素材", "sample.json", False)
+        self.window.show_project("素材", "sample.mcproj", False)
         self.window.show()
         self.app.processEvents()
         self.page = self.window._materials
@@ -386,7 +386,7 @@ class MaterialsUiTests(unittest.TestCase):
         self.assertEqual(list(preview), [["shared"]])
         self.page.search.setText("base")
         self.assertEqual(list(preview), [["shared"], ["base"]])
-        self.window.show_project("素材", "sample.json", True)
+        self.window.show_project("素材", "sample.mcproj", True)
         self.set_materials()
         self.assertEqual(self.page.search.text(), "base")
         self.assertEqual(list(preview), [["shared"], ["base"]])
@@ -402,7 +402,7 @@ class MaterialsUiTests(unittest.TestCase):
 
         self.page.search.setText("missing")
         self.assertEqual(list(preview)[-1], [""])
-        self.window.show_project("其他工程", "different.json", False)
+        self.window.show_project("其他工程", "different.mcproj", False)
         self.assertEqual(self.page.search.text(), "")
         self.assertEqual(self.model.rowCount(), 0)
 

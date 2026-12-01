@@ -2,9 +2,11 @@
 
 import hashlib
 import json
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 
+from tests.frontend.package_fixture import read_project, write_project
 from meteorcraft_ui.application import calibration_actions as actions
 from meteorcraft_ui.application.session import ProjectError
 from meteorcraft_ui.qt_runtime import prepare_qt
@@ -35,7 +37,7 @@ class CalibrationActionsTests(unittest.TestCase):
         patches = actions.validate_region(self.session, captured, "sky", signature, size, polygon)
         self.assertTrue(actions.apply_patches(self.session, captured, patches))
         self.session.save()
-        raw = json.loads(self.path.read_text(encoding="utf-8"))
+        raw = read_project(self.path)
         record = raw["sources"][0]
         self.assertNotIn("astrometry", record)
         self.assertNotIn("last_catalog_solve", record)
@@ -97,12 +99,12 @@ class CalibrationActionsTests(unittest.TestCase):
             "source_signature": signature, "polygon_px": [[0, 0], [59, 0], [59, 20], [0, 20]],
         }
         self._open(sky, restricted)
-        prior = self.directory / "previous.json"
+        prior = self.directory / "previous.mcproj"
         previous_sky = {**sky, "id": "previous-sky", "content_role": "sky",
                         "astrometry": self._model(sky, self.directory / "fit1.json")}
         previous_region = {**restricted, "id": "previous-restricted", "content_role": "mixed",
                            "astrometry": self._model(restricted, self.directory / "fit2.json")}
-        self.backend.project.save_project(prior, {"schema_version": 1, "sources": [previous_sky, previous_region]})
+        write_project(prior, {"schema_version": 1, "sources": [previous_sky, previous_region]})
         captured = actions.capture(self.session)
         patches, _ = actions.reuse_models(self.session, captured, prior, False, lambda: False)
         self.assertFalse(patches)
@@ -123,23 +125,28 @@ class CalibrationActionsTests(unittest.TestCase):
         region = {"source_signature": signature, "polygon_px": [[0, 0], [59, 0], [59, 20], [0, 20]]}
         source["calibration_sky_region"] = region
         _, evidence = self.backend.region.make_sky_region(self.directory / source["path"], region)
-        model_path = self.directory / "regional-fit.json"
+        files = self.directory / "fixture-assets"
+        files.mkdir()
+        model_path = files / "regional-fit.json"
         record = self._model(source, model_path, region_input=region, sky_region=evidence)
-        previous = self.directory / "previous.json"
-        self.backend.project.save_project(previous, {"schema_version": 1,
-                                                    "sources": [{**source, "astrometry": record}]})
+        previous = self.directory / "previous.mcproj"
+        write_project(previous, {"schema_version": 1, "sources": [{**source, "astrometry": record}]}, files)
+        self.assertEqual(read_project(previous)["sources"][0]["astrometry"]["origin"], "files/regional-fit.json")
         self._open(source)
         captured = actions.capture(self.session)
         patches, rows = actions.reuse_models(self.session, captured, previous, True, lambda: False)
         self.assertEqual(dict(rows)["mixed"], "已复用定位")
         self.assertTrue(actions.apply_patches(self.session, captured, patches))
         self.session.save()
-        previous.rename(self.directory / "moved-project.json")
+        previous.rename(self.directory / "moved-project.mcproj")
         model_path.rename(self.directory / "moved-model.json")
         self.session.close()
         self.session.open(self.path)
         restored = self.session.project["sources"][0]
         self.backend._check_model(restored, restored["astrometry"])
+        model_file = Path(restored["astrometry"]["origin"])
+        self.assertTrue(model_file.is_relative_to(self.session.files_dir))
+        self.assertEqual(json.loads(model_file.read_bytes()), restored["astrometry"]["payload"])
         self.assertEqual(restored["role_confirmed_by"], "user")
 
     def test_material_pages_have_no_calibration_or_sky_hint_entry(self):

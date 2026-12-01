@@ -24,7 +24,7 @@ class TasksUiTests(unittest.TestCase):
 
     def setUp(self):
         self.window = MainWindow()
-        self.window.show_project("任务恢复", "tests-project.json", False, "materials")
+        self.window.show_project("任务恢复", "tests-project.mcproj", False, "materials")
         self.window.show()
         self.page = self.window._tasks
         self.app.processEvents()
@@ -41,7 +41,7 @@ class TasksUiTests(unittest.TestCase):
 
     def test_workspace_caption_and_bottom_navigation(self):
         w = self.window
-        w.show_project("很长的工程名称" * 50, "tests-project.json", True, source_count=11)
+        w.show_project("很长的工程名称" * 50, "tests-project.mcproj", True, source_count=11)
         w._workspace_controls.show()
         settings = w._nav_buttons["settings"]
         home_clicks = QSignalSpy(w.home_requested)
@@ -79,7 +79,7 @@ class TasksUiTests(unittest.TestCase):
         self.assertTrue(self.window.tasks_visible)
         self.assertEqual(self.window.current_page, "materials")
         self.assertEqual(list(pages), [])
-        self.window.show_project("任务恢复", "tests-project.json", False, "materials")
+        self.window.show_project("任务恢复", "tests-project.mcproj", False, "materials")
         self.assertTrue(self.page.isVisible())
         self.page.back_button.click()
         self.assertFalse(self.window.tasks_visible)
@@ -88,7 +88,7 @@ class TasksUiTests(unittest.TestCase):
         self.window.show_tasks()
         self.assertTrue(self.window.tasks_visible)
         self.assertEqual(len(requested), 2)
-        self.window.show_project("另一个工程", "other.json", False, "panorama")
+        self.window.show_project("另一个工程", "other.mcproj", False, "panorama")
         self.assertFalse(self.window.tasks_visible)
         self.assertEqual(self.window.current_page, "panorama")
 

@@ -1,7 +1,6 @@
 """Verify real detector and mapped review on small read-only synthetic TIFFs."""
 
 import hashlib
-import json
 import os
 import subprocess
 import unittest
@@ -13,6 +12,7 @@ import cv2
 import numpy as np
 import tifffile
 
+from tests.frontend.package_fixture import read_project, write_project
 from meteorcraft_ui.application import calibration_actions, reference_actions
 from meteorcraft_ui.application.session import ProjectError, ProjectSession
 
@@ -26,13 +26,13 @@ class MeteorSessionTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = root
         self.folder = Path(temp.name)
-        self.path = self.folder / "review.json"
+        self.path = self.folder / "review.mcproj"
         self.session = ProjectSession(root)
         self.addCleanup(self.session.close)
         self.backend = self.session._backend
 
     def _project(self, *, located=True, trails=True, region=None, bind_region=True,
-                 curved=False, external_rgb=False, offset=0, polygons=None):
+                 curved=False, external_rgb=False, offset=0, polygons=None, embedded_model=False):
         from PIL import ImageCms
         from meteor_align.astrometry import model_class
         from meteor_align.sky_region import make_sky_region
@@ -78,8 +78,15 @@ class MeteorSessionTest(unittest.TestCase):
         entry = dict(id="trail", path=source.name, usage="both", enabled=True, base_enabled=True,
                      meteor_enabled=True, content_role="sky", unknown={"kept": True}, polygons=polygons,
                      expansion_px=0, feather_px=12)
+        files = None
         if located:
             entry["astrometry"] = dict(payload=payload(), image_signature=self.backend.signature(source))
+            if embedded_model:
+                files = self.folder / "fixture-assets"
+                files.mkdir()
+                origin = files / "source-model.json"
+                self.backend.save(origin, entry["astrometry"]["payload"])
+                entry["astrometry"]["origin"] = str(origin)
         if region is not None:
             entry["content_role"] = "mixed"
             entry["calibration_sky_region"] = {"source_signature": self.backend.signature(source),
@@ -89,7 +96,7 @@ class MeteorSessionTest(unittest.TestCase):
                 entry["astrometry"].update(region_input=entry["calibration_sky_region"], sky_region=record)
         project = dict(schema_version=1, name="review", reference="", sources=[entry],
                        meteorcraft_ui={"unknown": "kept"})
-        self.backend.save(self.path, project)
+        write_project(self.path, project, files)
         self.session.open(self.path)
         record = reference_actions.inspect_image(self.session, target)
         reference_actions.apply(self.session, calibration_actions.capture(self.session), record)
@@ -159,9 +166,9 @@ class MeteorSessionTest(unittest.TestCase):
         self.assertTrue(adopted["applied"])
         self.assertNotIn(adopted["polygon"], polygons)
         self.assertFalse(self.session.project["meteorcraft_ui"]["material_stale"]["meteor"])
-        saved = json.loads(self.path.read_text(encoding="utf-8"))
+        saved = read_project(self.path)
         self.assertEqual(saved["sources"][0]["polygons"], polygons)
-        self.assertEqual(saved["sources"][0]["path"], source.name)
+        self.assertEqual(saved["sources"][0]["path"], str(source))
         self.assertEqual(saved["sources"][0]["unknown"], {"kept": True})
         self.assertEqual(saved["meteorcraft_ui"]["unknown"], "kept")
         self.assertEqual(before, [hashlib.sha256(p.read_bytes()).digest() for p in (source, target)])
@@ -171,6 +178,34 @@ class MeteorSessionTest(unittest.TestCase):
         self.assertFalse(self._review()["frames"]["trail"]["candidates"][0]["applied"])
         with self.assertRaises(ProjectError):
             self.session.create_processing_request("meteor_adopt")
+
+    def test_ready_review_with_embedded_model_survives_copy_and_rechecks_external_photo(self):
+        photo, _, _ = self._project(embedded_model=True)
+        self._run("meteor_detect")
+        self.session.set_meteor_candidate_decisions("trail", "accepted")
+        self.assertEqual(self._review()["status"], "ready")
+        expected = self._review()["frames"]["trail"]["candidates"]
+        self.session.save()
+
+        copy_path = self.folder / "alternate.mcproj"
+        self.session.save_as(copy_path)
+        for reopen in (False, True):
+            if reopen:
+                self.session.close()
+                self.session.open(copy_path)
+            origin = Path(self.session.project["sources"][0]["astrometry"]["origin"])
+            self.assertTrue(origin.is_relative_to(self.session.files_dir))
+            self.assertTrue(origin.is_file())
+            self.assertEqual(self._review()["status"], "ready")
+            self.assertEqual(self._review()["frames"]["trail"]["candidates"], expected)
+            self.assertTrue(self.session.meteor_status["can_adopt"])
+
+        self.session.close()
+        with photo.open("ab") as edited:
+            edited.write(b"external edit")
+        self.session.open(copy_path)
+        self.assertEqual(self._review()["status"], "stale")
+        self.assertFalse(self.session.meteor_status["can_adopt"])
 
     def test_composite_downsamples_transparent_reference_without_darkening_edges(self):
         backend = self.backend.meteors
@@ -211,10 +246,10 @@ class MeteorSessionTest(unittest.TestCase):
         self._run("meteor_detect")
         self.session.save()
         self.session.close()
-        project = json.loads(self.path.read_text(encoding="utf-8"))
+        project = read_project(self.path)
         candidate = project["meteorcraft_ui"]["meteor_review"]["frames"]["trail"]["candidates"][0]
         candidate["polygon"] = [[0, 0], [1, 1], ["wrong", 2]]
-        self.backend.save(self.path, project)
+        write_project(self.path, project)
         self.session.open(self.path)
         self.assertEqual(self._review()["status"], "stale")
         self.assertFalse(self._review()["frames"])

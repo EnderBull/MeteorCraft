@@ -29,6 +29,7 @@ import re
 import shutil
 import stat
 import sys
+from tempfile import TemporaryDirectory
 import threading
 import time
 from uuid import uuid4
@@ -43,6 +44,7 @@ from PyQt5.QtTest import QTest
 from meteorcraft_ui.app import ProjectController
 from meteorcraft_ui.application import calibration_actions, reference_actions
 from meteorcraft_ui.application.meteors import review_for
+from meteorcraft_ui.application.project_package import read_package, write_package
 from meteorcraft_ui.application.session import ProjectSession
 from meteorcraft_ui.qt_runtime import prepare_qt
 from meteorcraft_ui.ui.window import MainWindow
@@ -258,7 +260,7 @@ class Acceptance:
         self.controller = ProjectController(self.session, self.window)
         self.results = []
         self.window.show()
-        self.project = args.run_root / "real.json"
+        self.project = args.run_root / "real.mcproj"
         self.evidence = args.run_root / "evidence"
         self.delivery = args.run_root / "delivery"
         self.protection = self.evidence / "protected.json"
@@ -466,10 +468,11 @@ class Acceptance:
         self.controller._refresh()
         require(self.controller.save(), self.window._banner_text.text())
         self.session.close()
-        document = read_json(self.project)
-        for source in document["sources"]:
-            source.update(records[Path(source["path"])])
-        self.backend.save(self.project, document)
+        with TemporaryDirectory(dir=self.args.cache_root) as workspace:
+            document = read_package(self.project, workspace)
+            for source in document["sources"]:
+                source.update(records[Path(source["path"])])
+            write_package(self.project, document, workspace)
         require(self.controller.open_project(self.project), self.window._banner_text.text())
         inventory = self.inventory()
         return {"project": self.project, "mode": self.mode, "astrometry": model_evidence, "sources": inventory,

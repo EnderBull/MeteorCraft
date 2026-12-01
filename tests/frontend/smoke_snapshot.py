@@ -84,7 +84,7 @@ def main():
     recorded = initial[0]["id"]
     original = Path(initial[0]["source_path"])
     preserved = original.read_bytes()
-    destination = work / "恢复的新工程.json"
+    destination = work / "恢复的新工程.mcproj"
 
     for accept in (False, True):
         observed = []

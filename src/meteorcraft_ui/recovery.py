@@ -1,23 +1,19 @@
 """Schedule verified recovery IO away from the Qt event loop."""
 
-import os
 from pathlib import Path
 
 from PyQt5 import QtCore, QtWidgets
 
 from .application.processing_tasks import ProcessingThread
+from .application.project_package import package_path
 from .ui.recovery import RecoveryDialog
 
 
-def _recovery_path_taken(path: Path) -> bool:
-    return os.path.lexists(path) or os.path.lexists(path.with_name(path.stem + "_files"))
-
-
 def _available_recovery_path(source: Path) -> Path:
-    candidate = source.with_name(f"{source.stem}-恢复.json")
+    candidate = source.with_name(f"{source.stem}-恢复.mcproj")
     number = 2
-    while _recovery_path_taken(candidate):
-        candidate = source.with_name(f"{source.stem}-恢复{number}.json")
+    while candidate.exists():
+        candidate = source.with_name(f"{source.stem}-恢复{number}.mcproj")
         number += 1
     return candidate
 
@@ -190,19 +186,17 @@ class RecoveryController(QtCore.QObject):
         while True:
             suggested = _available_recovery_path(folder / source.name)
             destination, _ = QtWidgets.QFileDialog.getSaveFileName(
-                self.window, "选择新工程保存位置", str(suggested), "MeteorCraft 项目 (*.json)",
+                self.window, "选择新工程保存位置", str(suggested), "MeteorCraft 工程 (*.mcproj)",
                 options=QtWidgets.QFileDialog.DontConfirmOverwrite,
             )
             if not destination:
                 return
-            destination = Path(destination)
-            if not destination.suffix:
-                destination = destination.with_suffix(".json")
-            if not _recovery_path_taken(destination):
+            destination = package_path(destination)
+            if not destination.exists():
                 self.restore(record["id"], destination)
                 return
             QtWidgets.QMessageBox.warning(
-                self.window, "恢复项目", "已有同名项目文件或配套目录。恢复不会覆盖已有内容，请选择其他名称或位置。",
+                self.window, "恢复项目", "已有同名工程文件。恢复不会覆盖已有内容，请选择其他名称或位置。",
             )
             folder = destination.parent
 

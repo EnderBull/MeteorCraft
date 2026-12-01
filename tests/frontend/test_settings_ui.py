@@ -39,7 +39,7 @@ class SettingsUiTests(unittest.TestCase):
 
     def setUp(self):
         self.window = MainWindow()
-        self.window.show_project("设置", "settings-ui-test.json", False)
+        self.window.show_project("设置", "settings-ui-test.mcproj", False)
         self.window.show()
         self.page = self.window._settings
         self.app.processEvents()

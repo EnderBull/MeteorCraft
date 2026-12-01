@@ -51,7 +51,7 @@ class WheelOverlayTests(unittest.TestCase):
                     for name in ("工程一", "工程二"):
                         home = root / name
                         home.mkdir()
-                        session.path = home / "demo.json"
+                        session.path = home / "demo.mcproj"
                         detail._request_current()
                         worker, detail.worker = detail.worker, None
                         self.assertFalse(worker.error, worker.error)
@@ -99,7 +99,7 @@ class WheelOverlayTests(unittest.TestCase):
         app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
-            folder = root / 'saved_files' / 'panoramas'
+            folder = root / 'workspace' / 'files' / 'panoramas'
             folder.mkdir(parents=True)
             source = root / 'missing.tif'
             def signed(data, suffix):
@@ -109,7 +109,7 @@ class WheelOverlayTests(unittest.TestCase):
             saved = dict(mode='local', projection='auto', image_signature=signed(b'saved', '.tif'),
                          stitch_geometry=dict(pto=signed(b'geometry', '.pto'), sources=[[str(source), 4, 2]]))
             project = dict(sources=[dict(path=str(source), usage='base')], meteorcraft_ui=dict(stitch_preview=saved))
-            session = SimpleNamespace(path=root/'saved.json', _backend=SimpleNamespace(signature=signature))
+            session = SimpleNamespace(path=root/'saved.mcproj', files_dir=folder.parent, _backend=SimpleNamespace(signature=signature))
             ctrl = SimpleNamespace(owner=SimpleNamespace(session=session), view_key=(None, 'local', 'auto', 0),
                                    page=SimpleNamespace(view=Mock()), composition=None, native_size=None)
             def display(_source, png, _opts):

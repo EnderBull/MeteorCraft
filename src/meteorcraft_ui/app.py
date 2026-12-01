@@ -404,17 +404,13 @@ class ProjectController(QtCore.QObject):
             self.window.show_error("当前工程任务仍在运行，暂不能另存。")
             return
         source = self.session.path
-        suggested = source.with_name(source.stem + "-副本.json")
+        suggested = source.with_name(source.stem + "-副本.mcproj")
         target, _ = QtWidgets.QFileDialog.getSaveFileName(
-            self.window, "另存项目", str(suggested), "MeteorCraft 项目 (*.json)",
+            self.window, "另存项目", str(suggested), "MeteorCraft 工程 (*.mcproj)",
             options=QtWidgets.QFileDialog.DontConfirmOverwrite,
         )
         if not target:
             return
-        target = Path(target)
-        if not target.suffix:
-            target = target.with_suffix(".json")
-
         def finished(retirement, error):
             if error:
                 self.window.show_error(f"无法另存项目：{error}")
@@ -424,7 +420,7 @@ class ProjectController(QtCore.QObject):
             self.recovery.retire(retirement)
 
         if self.recovery._start(lambda: self.session.save_as(target), finished, loading=True):
-            self.window.set_loading(True, "正在复制工程和配套文件…")
+            self.window.set_loading(True, "正在保存工程副本…")
 
     def _material_menu(self, point):
         page = self.window._materials
@@ -488,7 +484,7 @@ class ProjectController(QtCore.QObject):
 
     def choose_project_file(self) -> None:
         folder = str(self.session.path.parent) if self.session.path else str(Path.home() / "Pictures")
-        path, _ = QtWidgets.QFileDialog.getOpenFileName(self.window, "打开项目", folder, "MeteorCraft 项目 (*.json)")
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(self.window, "打开项目", folder, "MeteorCraft 工程 (*.mcproj)")
         if path:
             self.open_project(path)
 

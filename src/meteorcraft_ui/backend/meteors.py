@@ -125,8 +125,7 @@ class MeteorBackend:
         if cancelled:
             return _result(kind, "cancelled", "流星检测已取消。", _inputs=identities)
         try:
-            path = request["path"]
-            expected = path.with_name(path.stem + "_files") / "outputs"
+            expected = request["files_dir"] / "outputs"
             output = Path(launch["output"])
             if output.parent != expected or not output.name.startswith(kind + "-"):
                 raise ValueError("流星任务目录与当前工程不一致。")

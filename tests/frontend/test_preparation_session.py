@@ -1,7 +1,6 @@
 """Exercise worker-to-session merge and prepare publication with small TIFFs."""
 
 import hashlib
-import json
 import os
 import unittest
 from pathlib import Path
@@ -11,6 +10,7 @@ from unittest.mock import patch
 import numpy as np
 import tifffile
 
+from tests.frontend.package_fixture import read_project, write_project
 from meteorcraft_ui.application.session import ProjectSession
 
 
@@ -25,7 +25,7 @@ class PreparationSessionTest(unittest.TestCase):
         self.session = ProjectSession(root)
         self.addCleanup(self.session.close)
         self.backend = self.session._backend.preparation
-        self.path = self.directory / "旧工程.json"
+        self.path = self.directory / "旧工程.mcproj"
 
     def _photo(self, name, **source):
         path = self.directory / (name + ".tif")
@@ -34,7 +34,7 @@ class PreparationSessionTest(unittest.TestCase):
         return {"id": name, "path": path.name, "usage": "both", "unknown_field": ["留存"], **source}
 
     def _open(self, *sources, **fields):
-        self.backend.project.save_project(self.path, {
+        write_project(self.path, {
             "schema_version": 1, "name": self.path.stem, "reference": "", "sources": list(sources),
             "meteorcraft_ui": {"unknown_field": {"留存": True}}, "unknown_field": {"留存": True},
             **fields,
@@ -100,13 +100,13 @@ class PreparationSessionTest(unittest.TestCase):
         self.session.save()
         self.session.close()
         self.session.open(self.path)
-        raw = json.loads(self.path.read_text(encoding="utf-8"))
+        raw = read_project(self.path)
         self.assertEqual(raw["unknown_field"], {"留存": True})
         self.assertEqual(raw["sources"][0]["content_role"], "ground")
         self.assertEqual(raw["sources"][0]["role_confirmed_by"], "user")
         self.assertEqual(raw["sources"][1]["role_confirmed_by"], "automatic_intake")
         self.assertTrue(raw["sources"][1]["sky_edge_exclusion_required"])
-        self.assertEqual(raw["sources"][1]["path"], unknown["path"])
+        self.assertEqual(raw["sources"][1]["path"], str(self.directory / unknown["path"]))
         self.assertEqual(raw["sources"][1]["unknown_field"], ["留存"])
         self.assertNotIn("classification_suggestion", raw["sources"][2])
         self.assertEqual(raw["meteorcraft_ui"]["material_stale"], {"base": True, "meteor": True})
@@ -166,10 +166,14 @@ class PreparationSessionTest(unittest.TestCase):
         self.assertEqual(summary["counts"], {"solved": 1, "failed": 1, "skipped": 2})
         self.assertIn("2", summary["message"])
         self.session.save()
-        raw = json.loads(self.path.read_text(encoding="utf-8"))
+        raw = read_project(self.path)
         self.assertEqual(raw["sources"][2]["astrometry"], old["astrometry"])
         self.assertEqual(raw["sources"][2]["last_catalog_solve"]["reason"], "星点不足")
-        self.assertTrue(Path(raw["sources"][0]["astrometry"]["origin"]).is_file())
+        model = raw["sources"][0]["astrometry"]["origin"]
+        self.assertTrue(model.startswith("files/outputs/"))
+        self.session.close()
+        self.session.open(self.path)
+        self.assertTrue(Path(self.session.project["sources"][0]["astrometry"]["origin"]).is_file())
         self.assertEqual(raw["catalog_solver_settings"]["sensor_width_mm"], 36)
         self.assertIn("test-attempt", raw["auto_attempts_v2"])
 

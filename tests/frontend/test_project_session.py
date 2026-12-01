@@ -1,6 +1,5 @@
 """Exercise project sessions against the configured real calculation backend."""
 
-import json
 from base64 import b64encode
 from hashlib import sha256
 import os
@@ -10,6 +9,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from meteorcraft_ui.application.session import ProjectError, ProjectSession
+from tests.frontend.package_fixture import read_project, write_project
 from meteorcraft_ui.stitching import _saved_alignment, _signature, _SOLVER
 
 
@@ -44,7 +44,7 @@ class ProjectSessionTest(unittest.TestCase):
         self.session.create("测试", self.directory)
         self.session.store_camera_solution(record)
         self.session.save()
-        destination = self.directory / "另存.json"
+        destination = self.directory / "另存.mcproj"
         self.session.save_as(destination)
         self.session.close()
         self.session.open(destination)
@@ -62,10 +62,11 @@ class ProjectSessionTest(unittest.TestCase):
 
     def test_create_save_and_reopen_with_real_backend(self):
         self.session.create("流星工程", self.directory)
-        path = self.directory / "流星工程.json"
+        path = self.directory / "流星工程.mcproj"
         self.assertEqual(path, self.session.path)
         self.assertEqual("流星工程", self.session.name)
-        self.assertTrue((self.directory / "流星工程_files").is_dir())
+        self.assertTrue(self.session.files_dir.is_dir())
+        self.assertFalse((self.directory / "流星工程_files").exists())
         self.assertEqual(1, self.session.project["schema_version"])
         self.assertEqual([], self.session.project["sources"])
         self.assertFalse(self.session.dirty)
@@ -83,31 +84,30 @@ class ProjectSessionTest(unittest.TestCase):
         self.session.save()
         self.session.close()
 
-        from meteor_align.project import load_project
-        self.assertEqual("meteors", load_project(path)["meteorcraft_ui"]["last_page"])
+        self.assertEqual("meteors", read_project(path)["meteorcraft_ui"]["last_page"])
         self.session.open(path)
         self.assertEqual("meteors", self.session.last_page)
         self.assertFalse(self.session.dirty)
 
-    def test_creation_never_overwrites_same_name_file_or_files_directory(self):
+    def test_create_refuses_existing_project_and_ignores_unrelated_directory(self):
         self.session.create("当前工程", self.directory)
         self.session.set_last_page("settings")
-        existing = self.directory / "重复.json"
+        existing = self.directory / "重复.mcproj"
         existing.write_bytes(b"original")
         files = self.directory / "仅有数据_files"
         files.mkdir()
         marker = files / "old-data"
         marker.write_bytes(b"data")
 
-        for name in ("重复", "仅有数据"):
-            with self.subTest(name=name), self.assertRaises(ProjectError):
-                self.session.create(name, self.directory)
+        with self.assertRaises(ProjectError):
+            self.session.create("重复", self.directory)
+        self.assertEqual("当前工程", self.session.name)
+        self.assertTrue(self.session.dirty)
+        self.session.create("仅有数据", self.directory)
         self.assertEqual(b"original", existing.read_bytes())
         self.assertFalse((self.directory / "重复_files").exists())
         self.assertEqual(b"data", marker.read_bytes())
-        self.assertFalse((self.directory / "仅有数据.json").exists())
-        self.assertEqual("当前工程", self.session.name)
-        self.assertTrue(self.session.dirty)
+        self.assertTrue((self.directory / "仅有数据.mcproj").is_file())
 
     def test_invalid_names_and_damaged_projects_preserve_active_session(self):
         self.session.create("当前工程", self.directory)
@@ -115,10 +115,10 @@ class ProjectSessionTest(unittest.TestCase):
         for name in ("", "  ", "AUX.照片", "COM¹", "a/b", "a:", "a\x00b", "末尾.", "末尾 "):
             with self.subTest(name=name), self.assertRaises(ProjectError):
                 self.session.create(name, self.directory)
-        invalid = self.directory / "损坏.json"
-        for content, message in ((b"{", "JSON"), (b"\xff", "UTF-8"), (b"[]", "顶层")):
+        invalid = self.directory / "损坏.mcproj"
+        for content in (b"{", b"\xff", b"[]"):
             invalid.write_bytes(content)
-            with self.subTest(content=content), self.assertRaisesRegex(ProjectError, message):
+            with self.subTest(content=content), self.assertRaisesRegex(ProjectError, "工程包"):
                 self.session.open(invalid)
         self.assertEqual("当前工程", self.session.name)
         self.assertEqual("export", self.session.last_page)
@@ -127,12 +127,12 @@ class ProjectSessionTest(unittest.TestCase):
         contender = self.new_session()
         with self.assertRaisesRegex(ProjectError, "另一个"):
             contender.open(self.session.path)
-        invalid.write_text('{"schema_version": 1, "sources": []}', encoding="utf-8")
+        write_project(invalid, {"schema_version": 1, "sources": []})
         contender.open(invalid)
         self.assertEqual(invalid, contender.path)
 
     def test_legacy_source_usage_and_unknown_fields_are_preserved(self):
-        path = self.directory / "旧工程.json"
+        path = self.directory / "旧工程.mcproj"
         original = {
             "schema_version": 1,
             "name": "旧工程",
@@ -145,7 +145,7 @@ class ProjectSessionTest(unittest.TestCase):
             "unknown": ["保留", 1],
             "meteorcraft_ui": {"last_page": "future", "other": {"preserve": True}},
         }
-        path.write_text(json.dumps(original, ensure_ascii=False), encoding="utf-8")
+        write_project(path, original)
 
         self.session.open(path)
         self.assertEqual("materials", self.session.last_page)
@@ -155,7 +155,10 @@ class ProjectSessionTest(unittest.TestCase):
         self.session.save()
 
         original["meteorcraft_ui"]["last_page"] = "meteors"
-        self.assertEqual(original, json.loads(path.read_text(encoding="utf-8")))
+        original["reference"] = str(self.directory / original["reference"])
+        for source in original["sources"]:
+            source["path"] = str(self.directory / source["path"])
+        self.assertEqual(original, read_project(path))
 
     def test_save_refuses_external_replacement_and_preserves_dirty_state(self):
         self.session.create("当前工程", self.directory)
@@ -173,17 +176,14 @@ class ProjectSessionTest(unittest.TestCase):
         self.assertTrue(self.session.dirty)
         self.assertEqual("settings", self.session.last_page)
 
-    def test_failed_backend_write_keeps_disk_and_session(self):
+    def test_failed_package_write_keeps_disk_and_session(self):
         self.session.create("当前工程", self.directory)
         self.session.set_last_page("settings")
         path = self.session.path
         previous = path.read_bytes()
 
-        def fail_after_writing(staged, _):
-            staged.with_suffix(".tmp").write_bytes(b"partial write")
-            raise OSError("simulated write error")
-
-        with patch.object(self.session._backend, "save", side_effect=fail_after_writing):
+        with patch("meteorcraft_ui.application.project_package._WorkspaceAssets.write",
+                   side_effect=OSError("simulated write error")):
             with self.assertRaisesRegex(ProjectError, "无法保存"):
                 self.session.save()
             with self.assertRaisesRegex(ProjectError, "无法创建"):
@@ -192,7 +192,7 @@ class ProjectSessionTest(unittest.TestCase):
         self.assertEqual(previous, path.read_bytes())
         self.assertTrue(self.session.dirty)
         self.assertEqual("settings", self.session.last_page)
-        self.assertFalse((self.directory / "第二工程.json").exists())
+        self.assertFalse((self.directory / "第二工程.mcproj").exists())
         self.assertFalse((self.directory / "第二工程_files").exists())
         self.assertEqual([], list(self.directory.glob(".meteorcraft-save-*")))
 

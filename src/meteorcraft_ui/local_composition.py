@@ -107,7 +107,7 @@ class LocalComposition(QtCore.QObject):
         s, session = self.stitch, self.stitch.owner.session
         original = self.record.get("local_origin")
         if original:
-            root = session.path.with_name(session.path.stem+"_files")/"panoramas"
+            root = session.files_dir/"panoramas"
             def verified(signed, suffix):
                 path = Path(signed[0]).resolve(strict=True)
                 if (path.parent != root or path.suffix != suffix or session._backend.signature(path) != signed):

@@ -13,7 +13,7 @@ class ManualControllerTests(unittest.TestCase):
         self.owner = QObject()
         self.owner.busy = False
         self.owner.session = Mock()
-        self.owner.session.path = "project.json"
+        self.owner.session.path = "project.mcproj"
         self.owner.window = MagicMock()
         self.owner._refresh = Mock()
         self.controller = MeteorController(self.owner)

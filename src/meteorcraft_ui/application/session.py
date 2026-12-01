@@ -4,19 +4,19 @@ import copy
 import hashlib
 import json
 import os
+import shutil
 from collections import Counter
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from threading import RLock
-from typing import Iterator
+from uuid import uuid4
 
 from ..backend.materials import Cancelled, Progress
 from ..backend.preparation import MODES, ROLES, inputs_current, mapping, panorama_mode
 from ..backend.project import ProjectBackend
 from .export import DEFAULT_SETTINGS, EXPORT_KINDS, EXPORT_VIEWS, PROJECTIONS, input_snapshot, output_items, update_settings
-from .material_actions import SidecarCopy, replace_material_path
+from .material_actions import replace_material_path
 from .manual import EditGuard, SIGNATURE_FIELD as MANUAL_SIGNATURE, check_selection_signature, stitched_candidates, validate_polygon
 from .meteors import (
     DECISIONS, METEOR_KINDS, base_record, check_saved_meteors, clear_applied, preview_options,
@@ -26,11 +26,12 @@ from .panorama import (
     panorama_parameters, reset_panorama_parameters, signatures_current, store_parameters,
 )
 from .preparation import (
-    KINDS, changed_purposes, merge_processing, preparation_inputs_digest,
+    KINDS, changed_purposes, merge_processing,
     processing_inputs, processing_snapshot, role_changes,
 )
 from .project_lock import ProjectInUseError, ProjectLock
-from .recovery import RecoveryStore, SnapshotFence
+from .project_package import package_path, read_package, require_package_path, stage_package
+from .recovery import RecoveryStore, SnapshotFence, project_signature, resolve_input_paths
 
 _METADATA = "meteorcraft_ui"
 _PAGES = ("materials", "panorama", "meteors", "export", "settings")
@@ -47,22 +48,14 @@ class ProjectError(Exception):
     """An error that the frontend can display to the user."""
 
 
-@dataclass(frozen=True)
-class _FileSignature:
-    device: int
-    inode: int
-    size: int
-    modified_ns: int
-    digest: bytes
-
-
 @dataclass
 class _OpenProject:
     path: Path
     lock: ProjectLock
     original: dict
     loaded: dict
-    signature: _FileSignature
+    files_dir: Path
+    signature: list
     last_page: str
     dirty: bool = False
     material_token: object = field(default_factory=object)
@@ -80,17 +73,6 @@ class _OpenProject:
     def changed(self):
         self.recovery_fence.advance()
         self.dirty = True
-
-
-def _read_file(path: Path) -> tuple[bytes, _FileSignature]:
-    with path.open("rb") as stream:
-        content = stream.read()
-        stat = os.fstat(stream.fileno())
-    signature = _FileSignature(
-        stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns,
-        hashlib.sha256(content).digest(),
-    )
-    return content, signature
 
 
 def _save_as_input_signatures(project: dict, directory: Path) -> dict:
@@ -178,27 +160,26 @@ def _write_material_stale(project: dict, purposes: set[str]) -> dict:
     return {**project, _METADATA: metadata}
 
 
-def _publish_new(staged: Path, path: Path, files: Path) -> None:
-    try:
-        files.mkdir()
-    except FileExistsError as error:
-        raise ProjectError(f"已有同名配套文件夹或文件：{files}") from error
-
+def _publish_new(staged: Path, path: Path) -> None:
+    """Publish atomically without overwriting a concurrently created project."""
     try:
         if os.name == "nt":
-            # Windows rename fails if the destination exists.
             staged.rename(path)
         else:
             os.link(staged, path)
-    except OSError as error:
-        try:
-            files.rmdir()
-        except OSError:
-            # Leave the directory if anything else has already populated it.
-            pass
-        if isinstance(error, FileExistsError):
-            raise ProjectError(f"已有同名项目文件：{path}") from error
-        raise
+    except FileExistsError as error:
+        raise ProjectError(f"已有同名项目文件：{path}") from error
+
+
+def _new_destination(requested: Path) -> Path:
+    if not requested.is_absolute():
+        raise ProjectError("请选择新工程的完整 .mcproj 路径。")
+    path = package_path(requested)
+    _project_name(path.stem)
+    path = path.parent.resolve(strict=True) / path.name
+    if os.path.lexists(path):
+        raise ProjectError(f"已有同名项目文件：{path}")
+    return path
 
 
 class ProjectSession:
@@ -233,6 +214,16 @@ class ProjectSession:
     def path(self) -> Path | None:
         active = self._active
         return active.path if active else None
+
+    @property
+    def files_dir(self) -> Path | None:
+        active = self._active
+        return active.files_dir if active else None
+
+    def mark_files_changed(self, files_dir: Path) -> None:
+        with self._mutex:
+            if self._active and self._active.files_dir == files_dir:
+                self._active.changed()
 
     @property
     def name(self) -> str:
@@ -270,10 +261,9 @@ class ProjectSession:
             revision = self.recovery_revision
             if revision is None:
                 return None
-            saved = active.signature
-            baseline = [saved.device, saved.inode, saved.size, saved.modified_ns, saved.digest.hex()]
             document = copy.deepcopy(_write_last_page(active.original, active.last_page))
-            return {**self.recovery_retirement(), "revision": revision[1], "baseline": baseline, "document": document}
+            return {**self.recovery_retirement(), "revision": revision[1], "baseline": active.signature,
+                    "document": document, "_files_dir": active.files_dir}
 
     def discard_recovery_snapshot(self):
         value = self.recovery_retirement()
@@ -686,7 +676,7 @@ class ProjectSession:
                 signature = self._backend.signature(source["path"])
                 if (active.material_token is not guard.project
                         or active.manual_tokens.get(source["id"]) is not guard.revision
-                        or tuple(signature) != guard.signature or _read_file(active.path)[1] != active.signature):
+                        or tuple(signature) != guard.signature or project_signature(active.path) != active.signature):
                     raise ValueError("原图、工程或人工选区已变化，请重新打开选区编辑。")
                 if not isinstance(polygons, (tuple, list)) or len(polygons) not in (len(current), len(current) + 1):
                     raise ValueError("请闭合一个新选区或修改已有选区；撤销使用独立操作。")
@@ -833,7 +823,7 @@ class ProjectSession:
         if view not in EXPORT_VIEWS or (settings and set(settings) - {"view"}):
             raise ProjectError("无法识别导出预览视图。")
         snapshot = self._export_snapshot(active)
-        request = dict(kind=kind, path=active.path, token=active.export_token, view=view,
+        request = dict(kind=kind, path=active.path, files_dir=active.files_dir, token=active.export_token, view=view,
                        export_settings=copy.deepcopy(active.export_settings), **snapshot)
         if kind == "export_preview":
             request["preview_project_token"] = active.material_token
@@ -879,7 +869,7 @@ class ProjectSession:
             summary["pixels"] = result["pixels"]
         elif kind == "export_run":
             try:
-                if not deps or _read_file(active.path)[1] != active.signature:
+                if not deps or project_signature(active.path) != active.signature:
                     return unfinished(stale)
                 delivery = self._backend.export.publish(request, result)
             except (OSError, ValueError, TypeError, KeyError) as error:
@@ -911,7 +901,7 @@ class ProjectSession:
             request = {
                 "kind": kind, "purpose": purpose, "mode": selected_mode,
                 "settings": copy.deepcopy(settings or {}), "token": active.material_token,
-                "path": active.path, "snapshot": processing_snapshot(
+                "path": active.path, "files_dir": active.files_dir, "snapshot": processing_snapshot(
                     active.loaded, self._backend, purpose, selected_mode,
                 ),
                 "inputs": copy.deepcopy(processing_inputs(active.loaded, self._backend, purpose,
@@ -1103,6 +1093,22 @@ class ProjectSession:
         active.original, active.loaded = original, loaded
         active.changed()
 
+    def _workspace(self, path: Path, rollback: ExitStack) -> Path:
+        storage = self._backend._verified_imports(("storage",))["storage"]
+        root = storage.cache_dir("project-workspaces")
+        if path.is_relative_to(root):
+            raise ProjectError("请将工程文件保存在临时工作目录之外。")
+        folder = root / uuid4().hex
+        folder.mkdir()
+        rollback.callback(shutil.rmtree, folder, ignore_errors=True)
+        files = folder / "files"
+        files.mkdir()
+        return files
+
+    def _load_document(self, original: dict, path: Path) -> dict:
+        loaded = self._backend.load_document(copy.deepcopy(original), path.parent)
+        return check_saved_meteors(loaded, path, self._backend)
+
     def create(self, name: str, directory: Path | str, *, template: dict | None = None) -> None:
         with self._mutex, ExitStack() as rollback:
             try:
@@ -1112,20 +1118,19 @@ class ProjectSession:
                 parent = Path(directory).expanduser().resolve()
                 if not parent.is_dir():
                     raise ProjectError("请选择已存在的项目保存文件夹。")
-                path = parent / f"{name}.json"
-                files = parent / f"{name}_files"
-                if os.path.lexists(path):
-                    raise ProjectError(f"已有同名项目文件：{path}")
-                if os.path.lexists(files):
-                    raise ProjectError(f"已有同名配套文件夹或文件：{files}")
+                path = _new_destination(parent / name)
                 lock = self._lock(path, rollback)
-                original = _new_project(name) if template is None else copy.deepcopy(template)
-                original["name"] = name
-                with self._stage(path, original) as staged:
-                    loaded = self._backend.load(staged)
-                    _, signature = _read_file(staged)
-                    _publish_new(staged, path, files)
-                self._activate(_OpenProject(path, lock, original, loaded, signature, _DEFAULT_PAGE))
+                files = self._workspace(path, rollback)
+                original = _new_project(path.stem) if template is None else resolve_input_paths(template, parent)
+                original["name"] = path.stem
+                source_files = self.files_dir if template is not None and self.files_dir else files
+                with stage_package(path, original, source_files) as staged:
+                    if source_files != files:
+                        original = read_package(staged, files)
+                    loaded = self._load_document(original, path)
+                    signature = project_signature(staged)
+                    _publish_new(staged, path)
+                self._activate(_OpenProject(path, lock, original, loaded, files, signature, _last_page(original)))
                 rollback.pop_all()
             except ProjectError:
                 raise
@@ -1135,32 +1140,22 @@ class ProjectSession:
     def open(self, path: Path | str) -> None:
         with self._mutex, ExitStack() as rollback:
             try:
-                resolved = Path(path).expanduser().resolve()
+                resolved = require_package_path(Path(path).expanduser()).resolve()
                 if resolved == self.path:
                     return
                 if not resolved.is_file():
                     raise ProjectError(f"找不到项目文件：{resolved}")
                 lock = self._lock(resolved, rollback)
-                content, signature = _read_file(resolved)
-                original = json.loads(content.decode("utf-8"))
-                if not isinstance(original, dict):
-                    raise ProjectError("无法打开项目：工程 JSON 的顶层必须为对象。")
-                loaded = self._backend.load(resolved)
-                loaded = check_saved_meteors(loaded, resolved, self._backend)
-                if _read_file(resolved)[1] != signature:
+                files = self._workspace(resolved, rollback)
+                signature = project_signature(resolved)
+                original = resolve_input_paths(read_package(resolved, files), resolved.parent)
+                loaded = self._load_document(original, resolved)
+                if project_signature(resolved) != signature:
                     raise ProjectError("读取期间项目文件已变化，请重新打开。")
-                self._activate(_OpenProject(
-                    resolved, lock, original, loaded, signature, _last_page(original),
-                ))
+                self._activate(_OpenProject(resolved, lock, original, loaded, files, signature, _last_page(original)))
                 rollback.pop_all()
             except ProjectError:
                 raise
-            except UnicodeDecodeError as error:
-                raise ProjectError("无法打开项目：工程文件必须使用 UTF-8 编码。") from error
-            except json.JSONDecodeError as error:
-                raise ProjectError(
-                    f"无法打开项目：JSON 格式无效（第 {error.lineno} 行，第 {error.colno} 列）。"
-                ) from error
             except Exception as error:
                 raise ProjectError(f"无法打开项目：{error}") from error
 
@@ -1172,21 +1167,19 @@ class ProjectSession:
             if not active.dirty:
                 return
             try:
-                # Persist the frontend change without writing back the backend's
-                # in-memory path normalization or calibration invalidation.
                 original = _write_last_page(active.original, active.last_page)
                 loaded = _write_last_page(active.loaded, active.last_page)
                 with RecoveryStore(self._backend).saving(active.recovery_fence) as before_publish:
-                    with self._stage(active.path, original) as staged:
-                        _, signature = _read_file(staged)
+                    with stage_package(active.path, original, active.files_dir) as staged:
+                        signature = project_signature(staged)
                         try:
-                            current_signature = _read_file(active.path)[1]
+                            current = project_signature(active.path)
                         except FileNotFoundError as error:
                             raise ProjectError("项目文件已被移走或删除，未保存当前修改。") from error
-                        if current_signature != active.signature:
+                        if current != active.signature:
                             raise ProjectError("项目文件已被其他程序修改，未覆盖磁盘上的版本。")
                         before_publish(staged)
-                        staged.replace(active.path)
+                        os.replace(staged, active.path)
                     active.original, active.loaded = original, loaded
                     active.signature = signature
                     active.dirty = False
@@ -1200,95 +1193,38 @@ class ProjectSession:
                 raise ProjectError(f"无法保存项目：{error}") from error
 
     def save_as(self, destination: Path | str) -> dict | None:
-        """Publish a new project and its live dependencies, then switch sessions."""
         with self._mutex, ExitStack() as rollback:
             active = self._active
             if active is None:
                 raise ProjectError("请先打开或新建项目。")
             try:
-                requested = Path(destination).expanduser()
-                if not requested.is_absolute() or requested.suffix.lower() != ".json":
-                    raise ProjectError("请选择新工程的完整 JSON 路径。")
-                name = _project_name(requested.stem)
-                parent = requested.parent.resolve(strict=True)
-                path = parent / requested.name
-                files = parent / (name + "_files")
-                old_files = active.path.with_name(active.path.stem + "_files")
-                if (path == active.path or path.is_relative_to(old_files)
-                        or active.path.is_relative_to(files)):
-                    raise ProjectError("请把副本保存到原工程配套目录之外，并使用不同名称或位置。")
-                if os.path.lexists(path) or os.path.lexists(files):
-                    raise ProjectError(f"已有同名工程文件或配套目录：{path}")
+                path = _new_destination(Path(destination).expanduser())
                 lock = self._lock(path, rollback)
-                if _read_file(active.path)[1] != active.signature:
-                    raise ProjectError("原工程文件已变化，请重新打开后再另存。")
-                input_signatures = _save_as_input_signatures(active.loaded, active.path.parent)
-                current = active.loaded
-                current = check_saved_meteors(current, active.path, self._backend)
+                files = self._workspace(path, rollback)
+                inputs = _save_as_input_signatures(active.loaded, active.path.parent)
+                current = check_saved_meteors(active.loaded, active.path, self._backend)
                 original = _write_last_page(copy.deepcopy(active.original), active.last_page)
-                for field in ("meteor_review", "material_stale"):
-                    state = mapping(current.get(_METADATA))
-                    if field in state:
-                        original[_METADATA][field] = state[field]
-                original["name"] = name
-                original["reference"] = current["reference"]
-                for raw, loaded_source in zip(original["sources"], current["sources"]):
-                    # Only normalize paths; retain the disk version of invalid
-                    # legacy calibration metadata rather than writing it back.
-                    for key in ("path", "original_path"):
-                        if key in loaded_source:
-                            raw[key] = loaded_source[key]
-                with TemporaryDirectory(prefix=".meteorcraft-copy-", dir=parent, ignore_cleanup_errors=True) as directory:
-                    folder = Path(directory)
-                    sidecar = folder / "sidecar"
-                    sidecar.mkdir()
-                    original = SidecarCopy(active.path, path, sidecar, self._backend, current["sources"]).prepare(original)
-                    files.mkdir()
-                    moved = []
-                    try:
-                        for child in sidecar.iterdir():
-                            target = files / child.name
-                            child.rename(target)
-                            moved.append((target, child))
-                        staged = folder / "project.json"
-                        self._backend.save(staged, original)
-                        loaded = self._backend.load(staged)
-                        loaded[_METADATA] = copy.deepcopy(original[_METADATA])
-                        candidate = review_for(loaded)
-                        if candidate.get("status") in ("ready", "applied"):
-                            review = {**candidate, "binding": review_binding(loaded, self._backend)}
-                            original[_METADATA]["meteor_review"] = review
-                            loaded[_METADATA]["meteor_review"] = copy.deepcopy(review)
-                        self._backend.save(staged, original)
-                        loaded = check_saved_meteors(loaded, path, self._backend)
-                        if review_for(loaded).get("status") != review_for(current).get("status"):
-                            raise ValueError("副本的流星候选无法通过校验，原工程保持不变。")
-                        _, signature = _read_file(staged)
-                        if _read_file(active.path)[1] != active.signature:
-                            raise ProjectError("复制期间原工程文件已变化，未发布副本。")
-                        old_review = review_for(current)
-                        if (old_review.get("status") in ("ready", "applied")
-                                and old_review.get("binding") != review_binding(current, self._backend)):
-                            raise ProjectError("复制期间原工程流星候选的输入文件已变化，未发布副本。")
-                        if _save_as_input_signatures(active.loaded, active.path.parent) != input_signatures:
-                            raise ProjectError("复制期间原工程的素材或模型文件已变化，未发布副本。")
-                        if os.name == "nt":
-                            staged.rename(path)
-                        else:
-                            os.link(staged, path)
-                    except BaseException:
-                        for target, child in reversed(moved):
-                            try:
-                                target.rename(child)
-                            except OSError:
-                                pass
-                        try:
-                            files.rmdir()
-                        except OSError:
-                            pass
-                        raise
+                original["name"] = path.stem
+                for key in ("meteor_review", "material_stale"):
+                    if key in mapping(current.get(_METADATA)):
+                        original[_METADATA][key] = copy.deepcopy(current[_METADATA][key])
+                with stage_package(path, original, active.files_dir) as staged:
+                    original = read_package(staged, files)
+                    loaded = self._load_document(original, path)
+                    signature = project_signature(staged)
+                    if project_signature(active.path) != active.signature:
+                        raise ProjectError("复制期间原工程文件已变化，未发布副本。")
+                    old_review = review_for(current)
+                    if (old_review.get("status") in ("ready", "applied")
+                            and old_review.get("binding") != review_binding(current, self._backend)):
+                        raise ProjectError("复制期间原工程流星候选的输入文件已变化，未发布副本。")
+                    if _save_as_input_signatures(active.loaded, active.path.parent) != inputs:
+                        raise ProjectError("复制期间原工程的素材或模型文件已变化，未发布副本。")
+                    if review_for(loaded).get("status") != old_review.get("status"):
+                        raise ProjectError("副本的流星候选无法通过校验，原工程保持不变。")
+                    _publish_new(staged, path)
                 retirement = self.recovery_retirement()
-                self._activate(_OpenProject(path, lock, original, loaded, signature, active.last_page))
+                self._activate(_OpenProject(path, lock, original, loaded, files, signature, active.last_page))
                 rollback.pop_all()
                 return retirement
             except ProjectError:
@@ -1310,27 +1246,21 @@ class ProjectSession:
     def restore_recovery_snapshot(self, snapshot: dict, destination: Path | str) -> None:
         with self._mutex, ExitStack() as rollback:
             try:
-                requested = Path(destination).expanduser()
-                if not requested.is_absolute() or requested.suffix.lower() != ".json":
-                    raise ProjectError("请选择新工程的完整 JSON 路径。")
-                name = _project_name(requested.stem)
-                parent = requested.parent.resolve(strict=True)
-                path = parent / requested.name
-                files = parent / (name + "_files")
-                if os.path.lexists(path) or os.path.lexists(files):
-                    raise ProjectError(f"已有同名项目或配套目录：{path}")
-                with RecoveryStore(self._backend).restore(snapshot, path) as (original, before_publish):
-                    source = Path(snapshot["source_path"])
-                    if path == source.resolve() or files == source.with_name(source.stem + "_files").resolve():
-                        raise ProjectError("请将恢复副本保存到不同于原工程的位置或名称。")
-                    original["name"] = name
-                    lock = self._lock(path, rollback)
-                    with self._stage(path, original) as staged:
-                        loaded = self._backend.load(staged)
-                        _, signature = _read_file(staged)
+                path = _new_destination(Path(destination).expanduser())
+                if path == Path(snapshot["source_path"]).resolve():
+                    raise ProjectError("请将恢复副本保存到不同于原工程的位置或名称。")
+                files = self._workspace(path, rollback)
+                lock = self._lock(path, rollback)
+                with RecoveryStore(self._backend).restore(snapshot, path, files) as (original, before_publish):
+                    original["name"] = path.stem
+                    loaded = self._load_document(original, path)
+                    if review_for(loaded) != review_for(original):
+                        original = with_review(original, review_for(loaded))
+                    with stage_package(path, original, files) as staged:
+                        signature = project_signature(staged)
                         before_publish(staged)
-                        _publish_new(staged, path, files)
-                self._activate(_OpenProject(path, lock, original, loaded, signature, _last_page(original)))
+                        _publish_new(staged, path)
+                self._activate(_OpenProject(path, lock, original, loaded, files, signature, _last_page(original)))
                 rollback.pop_all()
             except ProjectError:
                 raise
@@ -1340,8 +1270,11 @@ class ProjectSession:
     def close(self) -> None:
         with self._mutex:
             if self._active is not None:
-                self._active.lock.close()
-                self._active = None
+                active, self._active = self._active, None
+                with active.recovery_fence.lock:
+                    active.recovery_fence.advance()
+                    active.lock.close()
+                    shutil.rmtree(active.files_dir.parent, ignore_errors=True)
 
     def _activate(self, active: _OpenProject) -> None:
         self.close()
@@ -1355,14 +1288,3 @@ class ProjectSession:
             raise ProjectError(f"该项目已在另一个 MeteorCraft 会话中打开：{path}") from error
         rollback.callback(lock.close)
         return lock
-
-    @contextmanager
-    def _stage(self, path: Path, project: dict) -> Iterator[Path]:
-        # The backend still performs serialization and fsync. The private
-        # sibling directory also contains any temporary files it leaves on error.
-        with TemporaryDirectory(
-            prefix=".meteorcraft-save-", dir=path.parent, ignore_cleanup_errors=True,
-        ) as folder:
-            staged = Path(folder) / "project.json"
-            self._backend.save(staged, project)
-            yield staged

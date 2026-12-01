@@ -60,6 +60,7 @@ class ProjectBackend:
         self._export = None
         self.signature = module.signature
         self._load = module.load_project
+        self.load_document = module.load_project_data
         self._save = module.save_project
         self._validate_page = image_input.validate_page
         self._display_rgb = module.display_rgb

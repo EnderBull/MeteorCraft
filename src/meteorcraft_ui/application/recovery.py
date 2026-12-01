@@ -16,13 +16,13 @@ from uuid import uuid4
 
 from ..backend.project import ProjectBackend
 from .project_lock import ProjectInUseError, ProjectLock
+from .project_package import read_document, read_package, write_package
 
 _SCOPE = "meteorcraft_project_state"
 _VERSION = 1
 _ID = re.compile(r"[a-f0-9]{32}")
 _ORIGIN_DIGEST = re.compile(r"[a-f0-9]{64}")
 _METADATA = "meteorcraft_ui"
-_RESET = "恢复副本需要重新生成底图和检查流星映射。"
 
 
 def _process_created(pid):
@@ -50,10 +50,12 @@ def _process_created(pid):
 
 
 def project_signature(path):
+    digest = hashlib.sha256()
     with Path(path).open("rb") as file:
-        content = file.read()
+        while chunk := file.read(1024 * 1024):
+            digest.update(chunk)
         info = os.fstat(file.fileno())
-    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, hashlib.sha256(content).hexdigest()]
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, digest.hexdigest()]
 
 
 def _checksum(value):
@@ -127,7 +129,8 @@ class RecoveryStore:
 
     def _slots(self):
         for index in range(3):
-            path = self.root / f"snapshot-slot-{index}.json"
+            # Legacy JSON-project slots can coexist with the package recovery ring.
+            path = self.root / f"snapshot-slot-mcproj-{index}.json"
             try:
                 record = json.loads(_plain(path).read_text(encoding="utf-8"))
                 self._validate(record)
@@ -152,7 +155,7 @@ class RecoveryStore:
                 or type(record.get("pid")) is not int or record["pid"] <= 0
                 or type(record.get("retired")) is not bool
                 or not isinstance(record.get("source_path"), str) or not Path(record["source_path"]).is_absolute()
-                or Path(record["source_path"]).suffix.lower() != ".json"
+                or Path(record["source_path"]).suffix.lower() != ".mcproj"
                 or not isinstance(record.get("updated_at"), str) or not isinstance(record.get("baseline"), list)
                 or len(record["baseline"]) != 5 or any(type(value) is not int for value in record["baseline"][:4])
                 or not isinstance(record["baseline"][4], str) or not _ORIGIN_DIGEST.fullmatch(record["baseline"][4])):
@@ -165,6 +168,15 @@ class RecoveryStore:
         value = {**data, "checksum": _checksum(data)}
         self._save(_plain(path), value)
         return value
+
+    def _payload(self, row):
+        return _plain(self.root / f"snapshot-{row['id']}.mcproj")
+
+    def _remove_payload(self, row):
+        try:
+            self._payload(row).unlink(missing_ok=True)
+        except OSError:
+            pass  # The slot is already committed. A locked payload is harmless.
 
     def write(self, snapshot):
         fence = snapshot.get("_fence")
@@ -190,20 +202,31 @@ class RecoveryStore:
                 else:
                     if not candidates:
                         raise ValueError("三个恢复槽均无法验证，现有文件已保留。")
-                    path, _ = min(candidates, key=lambda entry: (
+                    path, last = min(candidates, key=lambda entry: (
                         0 if entry[1] is None else 1 if entry[1]["retired"] else 2,
                         entry[1]["updated_at"] if entry[1] else "", str(entry[0]),
                     ))
-                if project_signature(source) != snapshot["baseline"]:
-                    raise ValueError("原工程已变化，保留上次有效恢复资料。")
                 row = {key: copy.deepcopy(snapshot[key]) for key in
-                       ("source_path", "session_id", "revision", "baseline", "document")}
+                       ("source_path", "session_id", "revision", "baseline")}
                 row.update(id=uuid4().hex, scope=_SCOPE, version=_VERSION, pid=os.getpid(), retired=False,
                            owner_created=_process_created(os.getpid()),
                            updated_at=datetime.now(timezone.utc).isoformat(timespec="microseconds"))
-                row["checksum"] = _checksum(row)
-                self._validate(row)
-                saved = self._write_slot(path, row)
+                # Slot metadata points to an immutable package. Publishing it last
+                # keeps the previous recovery point usable if packing fails.
+                payload = self._payload(row)
+                try:
+                    write_package(payload, snapshot["document"], snapshot["_files_dir"])
+                    row["document"] = read_document(payload)
+                    row["checksum"] = _checksum(row)
+                    self._validate(row)
+                    if project_signature(source) != snapshot["baseline"]:
+                        raise ValueError("原工程已变化，保留上次有效恢复资料。")
+                    saved = self._write_slot(path, row)
+                except BaseException:
+                    self._remove_payload(row)
+                    raise
+                if last:
+                    self._remove_payload(last)
                 return self._metadata(saved, False, "已记录未保存工程快照。")
 
     def _metadata(self, row, can_restore, message):
@@ -215,6 +238,8 @@ class RecoveryStore:
     def _describe(self, row):
         source = Path(row["source_path"])
         issues = _missing_sources(row["document"], source.parent)
+        if not self._payload(row).is_file():
+            issues = "恢复工程包缺失。"
         try:
             unchanged = project_signature(source) == row["baseline"]
         except OSError:
@@ -247,11 +272,8 @@ class RecoveryStore:
     def _already_saved(row):
         try:
             path = Path(row["source_path"])
-            if written := row.get("save_signature"):
-                if project_signature(path) == written:
-                    return True
-            content = json.loads(path.read_text(encoding="utf-8"))
-            return content == row["document"]
+            written = row.get("save_signature")
+            return written is not None and project_signature(path) == written
         except (OSError, ValueError):
             return False
 
@@ -321,6 +343,7 @@ class RecoveryStore:
             if (row and not row["retired"] and row["session_id"] == fence.session_id
                     and row["source_path"] == fence.source_path):
                 self._write_slot(path, {**row, "retired": True})
+                self._remove_payload(row)
 
     @contextmanager
     def saving(self, fence):
@@ -356,12 +379,15 @@ class RecoveryStore:
                 fence.retired = True
 
     @contextmanager
-    def restore(self, snapshot, destination):
+    def restore(self, snapshot, destination, files_dir):
         with self._locked():
             path, current = self._get(snapshot["id"])
             if current != snapshot:
                 raise ValueError("选中的恢复资料已变化，请刷新后重试。")
-            document = relocate_document(current["document"], Path(current["source_path"]))
+            payload = self._payload(current)
+            if read_document(payload) != current["document"]:
+                raise ValueError("恢复工程包与快照记录不一致。")
+            document = read_package(payload, files_dir)
             intent = None
 
             def before_publish(staged):
@@ -373,6 +399,7 @@ class RecoveryStore:
             yield document, before_publish
             try:
                 self._write_slot(path, {**intent, "retired": True})
+                self._remove_payload(current)
             except (OSError, ValueError):
                 # The durable intent identifies the newly published file even
                 # if updating the slot after publication fails.
@@ -391,14 +418,14 @@ def _missing_sources(document, base):
         reference = document.get("reference")
         model = document.get("reference_astrometry")
         generated = isinstance(model, dict) and model.get("kind") in ("native_panorama_v1", "relative_panorama_target_v1")
-        if reference and not generated and not Path(_absolute(reference, base)).is_file():
+        if reference and not generated and not reference.startswith("files/") and not Path(_absolute(reference, base)).is_file():
             return f"原始参考图缺失，无法恢复：{_absolute(reference, base)}"
         for source in document["sources"]:
             paths = (source["path"], source.get("original_path"))
             for path in (value for value in paths if value is not None):
-                if not Path(_absolute(path, base)).is_file():
+                if not path.startswith("files/") and not Path(_absolute(path, base)).is_file():
                     return f"原始素材缺失，无法恢复：{_absolute(path, base)}"
-    except (KeyError, TypeError, OSError, ValueError) as error:
+    except (AttributeError, KeyError, TypeError, OSError, ValueError) as error:
         return f"恢复资料中的素材路径不可用：{error}"
     return ""
 
@@ -419,25 +446,6 @@ def _signed_path(signature, base):
         signature[0] = _absolute(signature[0], base)
 
 
-def _generated_record_paths(record, base):
-    if not isinstance(record, dict):
-        return
-    _paths(record, ("output", "recipe", "image", "before_image", "coverage_image", "prepared_recipe", "source_image"), base)
-    for field in ("dependencies", "artifacts"):
-        signatures = record.get(field)
-        if isinstance(signatures, list):
-            for signature in signatures:
-                _signed_path(signature, base)
-    _signed_path(record.get("recipe_signature"), base)
-    for field in ("input_signatures", "artifact_signatures"):
-        signatures = record.get(field)
-        if isinstance(signatures, dict):
-            for signature in signatures.values():
-                _signed_path(signature, base)
-    if isinstance(record.get("recipe_roots"), list):
-        record["recipe_roots"] = [_absolute(path, base) for path in record["recipe_roots"]]
-
-
 def _model_signatures(record, base):
     if not isinstance(record, dict):
         return
@@ -447,16 +455,13 @@ def _model_signatures(record, base):
             _signed_path(record[field].get("source_signature"), base)
 
 
-def relocate_document(document, source_path):
-    """Make known live input paths absolute and retire old generated state."""
+def resolve_input_paths(document, base):
+    """Anchor external input references before a project can move to another folder."""
     original = copy.deepcopy(document)
-    base = source_path.parent
-    if issue := _missing_sources(original, base):
-        raise ValueError(issue)
     _paths(original, ("reference",), base)
     _model_paths(original.get("reference_astrometry"), base)
     _model_signatures(original.get("reference_astrometry"), base)
-    for source in original["sources"]:
+    for source in original.get("sources", []):
         _paths(source, ("path", "original_path"), base)
         _model_paths(source.get("astrometry"), base)
         _model_signatures(source.get("astrometry"), base)
@@ -469,14 +474,9 @@ def relocate_document(document, source_path):
             for evidence in source["binding"][1:]:
                 _signed_path(evidence, base)
         _paths(source.get("last_export"), ("path", "output"), base)
-    metadata = original.setdefault(_METADATA, {})
-    if not isinstance(metadata, dict):
-        raise ValueError("恢复工程中的界面数据格式无效。")
-    stale = metadata.get("material_stale")
-    metadata["material_stale"] = {**(stale if isinstance(stale, dict) else {}), "base": True, "meteor": True}
-    review = metadata.get("meteor_review")
+    metadata = original.get(_METADATA)
+    review = metadata.get("meteor_review") if isinstance(metadata, dict) else None
     if isinstance(review, dict):
-        review.update(status="stale", reason=_RESET)
         frames = review.get("frames", {})
         if isinstance(frames, dict):
             for frame in frames.values():
@@ -484,7 +484,4 @@ def relocate_document(document, source_path):
                     continue
                 _model_paths(frame.get("astrometry"), base)
                 _model_signatures(frame.get("astrometry"), base)
-                for candidate in frame["candidates"] if isinstance(frame.get("candidates"), list) else ():
-                    if isinstance(candidate, dict):
-                        candidate["applied"] = False
     return original

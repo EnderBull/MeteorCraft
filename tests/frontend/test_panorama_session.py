@@ -49,7 +49,7 @@ class PanoramaSessionTest(unittest.TestCase):
         generated = targets.generated_image(self.session, captured, external.read_bytes())
         targets.apply(self.session, captured, generated)
         targets.apply(self.session, capture(self.session), targets.inspect_image(self.session, external))
-        destination = self.directory / "copied.json"
+        destination = self.directory / "copied.mcproj"
         self.session.save_as(destination)
         self.session.close()
         self.session.open(destination)
@@ -60,7 +60,9 @@ class PanoramaSessionTest(unittest.TestCase):
         self.session.save()
         self.session.close()
         self.session.open(destination)
-        self.assertEqual(reference_for(self.session.project), saved["image"])
+        restored = self.session.project["meteorcraft_ui"]["selected_reference"]
+        self.assertEqual(reference_for(self.session.project), restored["image"])
+        self.assertEqual(restored["image_signature"][1], saved["image_signature"][1])
         self.assertFalse(self.session.meteor_status["valid_base"])
 
     def test_rejects_retired_and_unknown_worker_kinds(self):

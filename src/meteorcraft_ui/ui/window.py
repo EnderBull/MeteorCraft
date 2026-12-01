@@ -437,7 +437,7 @@ class MainWindow(QMainWindow):
         new = HomeTile("new", "新建项目", "创建空白工程，随后导入底图或流星照片")
         new.clicked.connect(self.new_requested.emit)
         actions.addWidget(new)
-        open_project = HomeTile("open", "打开项目", "读取 .json 工程文件，恢复上次工作进度")
+        open_project = HomeTile("open", "打开项目", "读取 .mcproj 工程文件，恢复上次工作进度")
         open_project.clicked.connect(self.open_requested.emit)
         actions.addWidget(open_project)
         actions.addStretch()

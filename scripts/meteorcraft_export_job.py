@@ -19,7 +19,7 @@ from meteor_align.meteor_coverage import inspect_canvas
 from meteor_align.astrometry import bound_model
 from meteor_align.project import save_project, signature
 from meteor_align.render_resources import available_memory
-from meteor_align.storage import cache_task, persistent_path
+from meteor_align.storage import cache_task, persistent_path, task_data_path, task_root
 
 
 def report(done, total, message):
@@ -101,7 +101,7 @@ def run(job, owner):
 
 
 if __name__ == "__main__":
-    owner = plain_checkpoint_path(persistent_path(Path(sys.argv[2])))
+    owner = plain_checkpoint_path(task_data_path(Path(sys.argv[2])))
     owner = export_task_directory(owner.parent, owner.name)
     entry = plain_checkpoint_path(Path(sys.argv[1]))
     if entry.name != "export-request.json" or (
@@ -114,8 +114,7 @@ if __name__ == "__main__":
     if hashlib.sha256(payload).hexdigest() != sys.argv[3]:
         raise ValueError("正式导出请求在任务启动前已变化。")
     job = json.loads(payload)
-    project_path = Path(job["project_path"])
-    if project_path.with_name(project_path.stem + "_files") / "outputs" != owner.parent:
+    if task_root() / "outputs" != owner.parent:
         raise ValueError("正式导出目录与工程不一致。")
     result_path = plain_checkpoint_path(entry.parent / "job.json")
     try:

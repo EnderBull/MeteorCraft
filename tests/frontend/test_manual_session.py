@@ -9,6 +9,7 @@ import unittest
 import numpy as np
 import tifffile
 
+from tests.frontend.package_fixture import read_project, write_project
 import test_meteor_session
 from meteorcraft_ui.application.session import ProjectError
 
@@ -126,10 +127,10 @@ class ManualSessionTest(unittest.TestCase):
         with self.assertRaises(ProjectError):
             self.session.apply_manual_edit(current, [*old, polygon])
         self.session.close()
-        saved = self.backend.load(self.path)
+        saved = read_project(self.path)
         saved["sources"][0]["astrometry"]["image_signature"] = self.backend.signature(source)
         saved["meteorcraft_ui"].pop("meteor_review")
-        self.backend.save(self.path, saved)
+        write_project(self.path, saved)
         self.session.open(self.path)
         self.session.set_export_settings({"route": "B", "output_directory": str(self.folder)})
         inspection = self._run("export_inspect")["inspection"]

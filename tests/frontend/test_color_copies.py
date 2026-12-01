@@ -27,7 +27,7 @@ class ColorCopiesTest(unittest.TestCase):
         self.controller.window = self.window
         self.controller.busy = False
         self.backend = Mock()
-        self.controller.session = SimpleNamespace(path=Path("project.json"), _backend=self.backend)
+        self.controller.session = SimpleNamespace(path=Path("project.mcproj"), _backend=self.backend)
         self.copies = ColorCopies(self.controller)
         self.addCleanup(self.window.deleteLater)
 

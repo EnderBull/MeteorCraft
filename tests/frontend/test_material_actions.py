@@ -1,10 +1,10 @@
 """Exercise material changes and the independent project copy on real small TIFFs."""
 
 import hashlib
-import json
 from pathlib import Path
 import unittest
 
+from tests.frontend.package_fixture import read_project, write_project
 from meteorcraft_ui.application.session import ProjectError
 from meteorcraft_ui.application.tasks import TaskStore
 import test_material_controller
@@ -57,10 +57,10 @@ class MaterialChanges(unittest.TestCase):
         self.session.save()
         current = self.session.path
         self.session.close()
-        saved = json.loads(current.read_text(encoding="utf-8"))
+        saved = read_project(current)
         saved["sources"][0]["astrometry"] = {"report": {"size": [12, 9]}}
         saved["sources"][0]["last_catalog_solve"] = {"state": "completed"}
-        current.write_text(json.dumps(saved), encoding="utf-8")
+        write_project(current, saved)
         self.session.open(current)
         target = self.directory / "moved.tif"
         path.rename(target)
@@ -91,30 +91,31 @@ class ProjectSaveAs(unittest.TestCase):
         original, token = self.session.path, self.session.material_token
         model = Path(self.session.project["reference_astrometry"]["origin"])
         hashes = {path: digest(path) for path in (original, source, reference, model)}
-        task_store = TaskStore(original)
+        task_store = TaskStore(self.session.files_dir, self.session.mark_files_changed)
         task_id = task_store.begin("import")
         task_store.finish(task_id, {"state": "completed"})
         self.session.set_last_page("meteors")
         destination = self.folder / "elsewhere"
         destination.mkdir()
-        target = destination / "copy.json"
-        blocked = destination / "copy_files"
-        blocked.mkdir()
+        target = destination / "copy.mcproj"
+        target.write_bytes(b"existing project")
         with self.assertRaises(ProjectError):
             self.session.save_as(target)
         self.assertIs(token, self.session.material_token)
-        self.assertFalse(target.exists())
-        blocked.rename(destination / "unrelated")
+        self.assertEqual(target.read_bytes(), b"existing project")
+        target.unlink()
         retirement = self.session.save_as(target)
         self.assertEqual(str(original), retirement["source_path"])
         self.assertIsNot(token, self.session.material_token)
         self.assertEqual("meteors", self.session.last_page)
         self.assertFalse(self.session.dirty)
-        self.assertFalse(TaskStore(target).records())
-        self.assertEqual(task_id, TaskStore(original).records()[0]["id"])
+        self.assertEqual(task_id, TaskStore(self.session.files_dir).records()[0]["id"])
+        self.assertFalse(target.with_name("copy_files").exists())
         for path in (target, original):
             self.session.close()
             self.session.open(path)
+            task_ids = [row["id"] for row in TaskStore(self.session.files_dir).records()]
+            self.assertEqual(task_ids, [task_id] if path == target else [])
             self.assertTrue(self.session.meteor_status["valid_base"])
             self.assertEqual(str(reference), self.session.project["reference"])
             self.assertEqual(str(source), self.session.project["sources"][0]["path"])
@@ -123,12 +124,13 @@ class ProjectSaveAs(unittest.TestCase):
     def test_copy_rejects_ready_meteor_review_if_its_photo_changes_mid_copy(self):
         from unittest.mock import patch
 
-        from meteorcraft_ui.application.material_actions import SidecarCopy
+        from contextlib import contextmanager
+        from meteorcraft_ui.application import session as session_module
         from meteorcraft_ui.application.meteors import review_binding
 
         source, _, _ = self._project()
         original = self.session.path
-        document = json.loads(original.read_text(encoding="utf-8"))
+        document = read_project(original)
         document["meteorcraft_ui"]["meteor_review"] = {
             "version": 1, "status": "ready", "binding": review_binding(self.session.project, self.session._backend),
             "frames": {"trail": {"status": "candidates", "expansion_px": 20, "feather_px": 12, "candidates": [
@@ -136,21 +138,22 @@ class ProjectSaveAs(unittest.TestCase):
             ]}},
         }
         self.session.close()
-        original.write_text(json.dumps(document), encoding="utf-8")
+        write_project(original, document)
         self.session.open(original)
         original_hash = digest(original)
         token = self.session.material_token
         self.assertEqual("ready", self.session.project["meteorcraft_ui"]["meteor_review"]["status"])
-        destination = self.folder / "copy.json"
-        prepare = SidecarCopy.prepare
+        destination = self.folder / "copy.mcproj"
+        stage = session_module.stage_package
 
-        def replace_photo_after_copy(sidecar, data):
-            copied = prepare(sidecar, data)
-            with source.open("ab") as stream:
-                stream.write(b"edited during copy")
-            return copied
+        @contextmanager
+        def replace_photo_after_copy(path, document, files_dir):
+            with stage(path, document, files_dir) as staged:
+                with source.open("ab") as stream:
+                    stream.write(b"edited during copy")
+                yield staged
 
-        with patch.object(SidecarCopy, "prepare", replace_photo_after_copy):
+        with patch.object(session_module, "stage_package", replace_photo_after_copy):
             with self.assertRaisesRegex(ProjectError, "原工程流星候选的输入文件已变化"):
                 self.session.save_as(destination)
         self.assertFalse(destination.exists())

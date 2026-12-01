@@ -76,7 +76,7 @@ def _delivery_parent(request, persistent_path):
         raise ValueError("请选择输出目录。")
     path = _plain_path(Path(value).resolve(strict=True))
     persistent_path(path)
-    data = request["path"].with_name(request["path"].stem + "_files")
+    data = request["files_dir"]
     if not path.is_dir() or path.is_relative_to(data):
         raise ValueError("请选择工程配套目录之外的输出文件夹。")
     return path
@@ -399,10 +399,8 @@ class ExportBackend:
 
     def _job(self, request, report, project, dependencies, parent):
         inputs = {key: request.get(key) for key in ("snapshot", "review", "adoption", "parameters", "digest")}
-        request_digest = hashlib.sha256(
-            json.dumps(inputs, sort_keys=True, ensure_ascii=True).encode("ascii")).hexdigest()
         layer_only = request["export_settings"].get("meteor_layer_only", False)
-        return dict(request_digest=request_digest, meteor_layer_only=layer_only, project_path=str(request["path"]), route="B",
+        return dict(request_inputs=inputs, meteor_layer_only=layer_only, route="B",
                     project=project, size=report["size"],
                     background=request["export_settings"]["background"] and not layer_only,
                     dependencies=sorted(dependencies), parent=str(parent), parent_identity=_identity(parent),
@@ -414,8 +412,7 @@ class ExportBackend:
         return [s["id"] for s in job["project"]["sources"]]
 
     def _checkpoint(self, request, job, source_ids=None):
-        path = request["path"]
-        root = path.with_name(path.stem + "_files") / "outputs"
+        root = request["files_dir"] / "outputs"
         owner = self.checkpoints.export_task_directory(root, request["recovery_output"])
         self.panorama._check_root(request, owner, "export_run")
         if source_ids is None:

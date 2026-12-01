@@ -29,7 +29,7 @@ class SnapshotUiTests(unittest.TestCase):
     def setUp(self):
         self.window = MainWindow()
         self.session = Mock()
-        self.session.path = Path("tests-project.json")
+        self.session.path = Path("tests-project.mcproj")
         self.session.dirty = True
         self.session.recovery_revision = None
         self.controller = ProjectController(self.session, self.window)

@@ -9,14 +9,18 @@ internal static class Launcher {
     static int Main(string[] args) {
         try {
             string root = AppDomain.CurrentDomain.BaseDirectory;
-            // A project path cannot contain a double quote on Windows.
-            if (args.Length != 0 && (args.Length != 2 || args[0] != "--project" ||
-                !File.Exists(args[1]))) {
-                throw new ArgumentException("Use --project followed by an existing project file.");
-            }
+            string project = null;
+            if (args.Length == 1)
+                project = args[0];
+            else if (args.Length == 2 && args[0] == "--project")
+                project = args[1];
+            else if (args.Length != 0)
+                throw new ArgumentException("Use MeteorCraft.exe [--project] <project.mcproj>.");
+            if (project != null && !File.Exists(project))
+                throw new FileNotFoundException("Project file does not exist: " + project);
             string command = "-I -B \"" + Path.Combine(root, "launch.py") + "\"";
-            if (args.Length == 2)
-                command += " --project \"" + Path.GetFullPath(args[1]) + "\"";
+            if (project != null)
+                command += " --project \"" + Path.GetFullPath(project) + "\"";
             var info = new ProcessStartInfo(Path.Combine(root, @"runtime\python.exe"), command);
             info.UseShellExecute = false;
             info.CreateNoWindow = true;

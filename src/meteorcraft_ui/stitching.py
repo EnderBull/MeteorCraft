@@ -55,7 +55,7 @@ def _origin_seams(record, geometry, pixels, session):
     archive = None
     if signed:
         path = _plain_path(Path(signed[0]))
-        root = session.path.with_name(session.path.stem + "_files") / "panoramas"
+        root = session.files_dir / "panoramas"
         if path.parent == root and path.suffix == ".npz" and session._backend.signature(path) == signed:
             data = path.read_bytes()
             if sha256(data).hexdigest() == path.stem:
@@ -556,7 +556,7 @@ class StitchController(QtCore.QObject):
                 return
             if "mode" in record and (record["mode"], record["projection"]) != (mode, projection):
                 return
-            root = self.owner.session.path.with_name(self.owner.session.path.stem + "_files") / "panoramas"
+            root = self.owner.session.files_dir / "panoramas"
             def verified(signed, suffix):
                 path = _plain_path(Path(signed[0]))
                 if path.parent != root or path.suffix != suffix or self.owner.session._backend.signature(path) != signed:

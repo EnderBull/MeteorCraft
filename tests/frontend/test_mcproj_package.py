@@ -1,0 +1,236 @@
+"""Verify portable desktop packages with the same preview, seam and mask readers as the UI."""
+
+import json
+import os
+import stat
+import unittest
+from io import BytesIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+from zipfile import ZIP_STORED, ZipFile, ZipInfo
+
+import numpy as np
+import tifffile
+
+from meteor_align import stitch_meteor, target_sky
+from meteor_align.preview_seams import PreviewSeams
+from meteor_align.project import signature
+from meteorcraft_ui import __version__
+from meteorcraft_ui.application import project_package, reference_actions
+from meteorcraft_ui.application.calibration_actions import capture
+from meteorcraft_ui.application.panorama import signatures_current
+from meteorcraft_ui.application.recovery import RecoveryStore
+from meteorcraft_ui.application.session import ProjectError, ProjectSession
+from meteorcraft_ui.application.tasks import TaskStore
+from meteorcraft_ui.sky_mask_controller import SkyMasks
+
+
+class ProjectPackageTests(unittest.TestCase):
+    def setUp(self):
+        root = Path(__file__).resolve().parents[2]
+        cache = root / ".cache" / "package-tests"
+        cache.mkdir(parents=True, exist_ok=True)
+        temp = TemporaryDirectory(dir=cache)
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name)
+        env = patch.dict(os.environ, {"METEOR_CONFIG_HOME": str(self.folder / "settings"),
+                                      "METEOR_CACHE_ROOT": str(self.folder / "cache")})
+        env.start()
+        self.addCleanup(env.stop)
+        self.session = ProjectSession(root)
+        self.addCleanup(self.session.close)
+
+    def populate(self, *, automatic=True):
+        self.session.create("流星", self.folder)
+        self.source = self.folder / "原片.tif"
+        frame = np.arange(6 * 8 * 3, dtype=np.uint16).reshape((6, 8, 3))
+        tifffile.imwrite(self.source, frame, photometric="rgb")
+        self.source_stamp = signature(self.source)
+        self.session.apply_material_import(self.session.scan_materials([self.source]), "base", self.session.material_token)
+        self.composition = (
+            f'p f0 w8 h6 v60\ni w8 h6 n"{self.source.as_posix()}"\n'
+            '# meteorcraft-render {"bounds":[[0,0],[7,5]],"layers":[[8,6]],"wrap":false}\n'
+        ).encode("utf-8")
+        preview = BytesIO()
+        tifffile.imwrite(preview, frame, photometric="rgb")
+        self.pixels = preview.getvalue()
+        record = reference_actions.generated_image(self.session, capture(self.session), self.pixels, self.composition,
+                                                   [self.source_stamp])
+        self.seams = PreviewSeams([self.source])
+        self.seams.owners = np.zeros((6, 8), dtype=np.int32)
+        self.seams.bind(self.composition)
+        reference_actions.save_preview_ownership(self.session, record, self.seams, self.composition, self.pixels)
+        self.session.store_stitch_preview(record)
+        reference_actions.apply(self.session, capture(self.session), record)
+        self.matte = np.arange(48, dtype=np.uint8).reshape(6, 8)
+        if automatic:
+            mask = target_sky.automatic_mask(record, self.matte, np.zeros_like(self.matte))
+        else:
+            mask = target_sky.reviewed_mask(record, target_sky.png_bytes(self.matte))
+        SkyMasks.publish(self.session._active, mask)
+        store = TaskStore(self.session.files_dir)
+        self.task = store.begin("export_run")
+        job = self.session.files_dir / "outputs" / ("export_run-" + self.task)
+        job.mkdir(parents=True)
+        (job / "report.json").write_text(json.dumps({"preview": record["image_signature"]}), encoding="utf-8")
+        store.finish(self.task, {"state": "completed", "message": "已导出", "output": str(job)})
+        (self.session.files_dir / "panoramas" / "obsolete.tif").write_bytes(b"unused")
+        self.session.set_last_page("meteors")
+
+    def assert_assets(self):
+        project = self.session.project
+        base = project["meteorcraft_ui"]["selected_reference"]
+        stamps = [base["image_signature"], base["stitch_geometry"]["pto"], base["preview_ownership"]]
+        self.assertTrue(signatures_current(stamps, signature))
+        self.assertEqual(base["image"], project["reference"])
+        self.assertTrue(all(Path(s[0]).is_relative_to(self.session.files_dir) for s in stamps))
+        chart, pto, _ = stitch_meteor.geometry(base)
+        self.assertEqual(chart["size"], [8, 6])
+        self.assertEqual(pto.read_bytes(), self.composition)
+        pixels = Path(base["image"]).read_bytes()
+        self.assertEqual(pixels, self.pixels)
+        seams = PreviewSeams.restore([self.source], self.composition, pixels, Path(stamps[2][0]).read_bytes())
+        self.assertTrue(seams.from_project)
+        np.testing.assert_array_equal(seams.owners, self.seams.owners)
+        np.testing.assert_array_equal(target_sky.load_mask(project), self.matte)
+        self.assertEqual(str(self.source), project["sources"][0]["path"])
+        self.assertEqual(signature(self.source), self.source_stamp)
+        self.assertEqual("meteors", self.session.last_page)
+        row = TaskStore(self.session.files_dir).get(self.task)
+        self.assertEqual((row["message"], row["state"]), ("已导出", "completed"))
+        report = json.loads((Path(row["output"]) / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["preview"], stamps[0])
+
+    def test_move_rename_and_save_as_preserve_all_adopted_assets(self):
+        self.populate()
+        self.session.save()
+        original = self.session.path
+        workspace = self.session.files_dir
+        self.assertFalse(original.with_name(original.stem + "_files").exists())
+        with ZipFile(original) as archive:
+            self.assertEqual(json.loads(archive.read("manifest.json")),
+                             {"format": "meteorcraft-project", "format_version": 1, "app_version": __version__})
+            self.assertTrue(all(i.compress_type == ZIP_STORED for i in archive.infolist()))
+            self.assertFalse(any(n.endswith("obsolete.tif") or n.endswith(self.source.name) for n in archive.namelist()))
+            document = json.loads(archive.read("project.json"))
+            self.assertNotIn(str(workspace), json.dumps(document, ensure_ascii=False).replace("\\\\", "\\"))
+            self.assertTrue(document["reference"].startswith("files/panoramas/"))
+            self.assertIn(document["reference"], archive.namelist())
+        self.session.close()
+        self.assertFalse(workspace.exists())
+        moved = self.folder / "另一位置" / "新名称.MCPROJ"
+        moved.parent.mkdir()
+        original.rename(moved)
+        self.session.open(moved)
+        self.assert_assets()
+        destination = moved.parent / "备份"
+        self.session.save_as(destination)
+        self.assertEqual(self.session.path, destination.with_suffix(".mcproj"))
+        self.session.close()
+        self.session.open(destination.with_suffix(".mcproj"))
+        self.assert_assets()
+        self.assertEqual(list(moved.parent.glob("*_files")), [])
+
+    def test_recover_unsaved_assets_after_the_workspace_is_removed(self):
+        self.populate(automatic=False)
+        store = RecoveryStore(self.session._backend)
+        row = store.write(self.session.capture_recovery_snapshot())
+        workspace = self.session.files_dir
+        self.session.close()
+        self.assertFalse(workspace.exists())
+        # Model a terminated writer in this process, preserving its real snapshot.
+        with patch.object(RecoveryStore, "_owner", return_value="available"):
+            snapshot = store.get(row["id"])
+            self.session.restore_recovery_snapshot(snapshot, self.folder / "流星-恢复")
+        self.assertEqual(self.session.path.name, "流星-恢复.mcproj")
+        self.assert_assets()
+        self.assertFalse((self.folder / "流星-恢复_files").exists())
+
+    def test_failed_publication_leaves_previous_bytes_and_no_temp_file(self):
+        files = self.folder / "files"
+        files.mkdir()
+        path = self.folder / "保存.mcproj"
+        old = {"schema_version": 1, "name": "before", "sources": []}
+        project_package.write_package(path, old, files)
+        saved = path.read_bytes()
+        with patch.object(project_package.os, "replace", side_effect=PermissionError("simulated write failure")):
+            with self.assertRaises(PermissionError):
+                project_package.write_package(path, {**old, "name": "after"}, files)
+        with self.assertRaises(FileNotFoundError):
+            project_package.write_package(path, {**old, "reference": str(files / "missing.tif")}, files)
+        self.assertEqual(saved, path.read_bytes())
+        self.assertEqual(old, project_package.read_document(path))
+        self.assertFalse(list(self.folder.glob(".meteorcraft-save-*")))
+
+    def test_rejects_corruption_unknown_manifests_and_unsafe_members_before_extraction(self):
+        package = self.folder / "损坏.mcproj"
+        manifest = {"format": "meteorcraft-project", "format_version": 1, "app_version": __version__}
+        self.session.create("使用中", self.folder)
+        self.session.set_last_page("export")
+        package.write_bytes(b"corrupted")
+        with self.assertRaisesRegex(ProjectError, "工程包"):
+            self.session.open(package)
+        for unsafe in ("../outside", "/absolute", "files/../../outside", "files/C:/outside",
+                       "files/a\\..\\outside", "files/CON.txt", "files/stream:alias"):
+            with self.subTest(unsafe=unsafe):
+                with ZipFile(package, "w") as archive:
+                    archive.writestr("manifest.json", json.dumps(manifest))
+                    archive.writestr("project.json", '{"schema_version": 1, "sources":[]}')
+                    archive.writestr("files/valid", b"valid")
+                    archive.writestr(unsafe, b"unsafe")
+                work = self.folder / "extract" / "files"
+                with self.assertRaises(ValueError):
+                    project_package.read_package(package, work)
+                self.assertFalse((work / "valid").exists())
+        link = ZipInfo("files/ref")
+        link.create_system = 3
+        link.external_attr = (stat.S_IFLNK | 0o777) << 16
+        for members in (("files/Jobs/a", "files/jobs/b"), ("files/x", "files/x/y"), (link,)):
+            with self.subTest(members=members):
+                with ZipFile(package, "w") as archive:
+                    archive.writestr("manifest.json", json.dumps(manifest))
+                    archive.writestr("project.json", "{}")
+                    for member in members:
+                        archive.writestr(member, b"entry")
+                with self.assertRaises(ValueError):
+                    project_package.read_package(package, work)
+                self.assertEqual(list(work.iterdir()), [])
+        for invalid in (dict(manifest, format="another-app"), dict(manifest, app_version=None),
+                        dict(manifest, app_version=" "), dict(manifest, format_version=True)):
+            with self.subTest(manifest=invalid):
+                with ZipFile(package, "w") as archive:
+                    archive.writestr("manifest.json", json.dumps(invalid))
+                    archive.writestr("project.json", "{}")
+                with self.assertRaisesRegex(ProjectError, "类型或版本"):
+                    self.session.open(package)
+        legacy = self.folder / "旧项目.json"
+        legacy.write_text('{"schema_version": 1, "sources": []}', encoding="utf-8")
+        with self.assertRaisesRegex(ProjectError, "当前版本使用专属 .mcproj 工程文件，不再支持旧版 .json 工程。"):
+            self.session.open(legacy)
+        self.assertTrue(self.session.dirty)
+        self.assertEqual(self.session.name, "使用中")
+
+    def test_stale_workspace_signatures_stay_stale_and_external_stamps_stay_external(self):
+        files = self.folder / "assets"
+        files.mkdir()
+        asset = files / "mask.png"
+        asset.write_bytes(b"before")
+        old = signature(asset)
+        asset.write_bytes(b"changed")
+        external = self.folder / "external.tif"
+        external.write_bytes(b"source")
+        data = {"mask": old, "source": signature(external), "directory": str(files), "image": "files/mask.png",
+                "message": "files/deleted-task-input", "user_note": "files/my notes"}
+        path = self.folder / "stamps.mcproj"
+        project_package.write_package(path, data, files)
+        external.write_bytes(b"externally modified")
+        fresh = self.folder / "reopened"
+        reopened = project_package.read_package(path, fresh)
+        self.assertEqual(reopened["mask"], [str(fresh / "mask.png"), -1, -1])
+        self.assertEqual(reopened["source"], data["source"])
+        self.assertFalse(signatures_current([reopened["source"]], signature))
+        self.assertEqual(reopened["message"], data["message"])
+        self.assertEqual(reopened["user_note"], data["user_note"])
+        self.assertEqual(reopened["directory"], str(fresh))
+        self.assertEqual(reopened["image"], str(fresh / "mask.png"))

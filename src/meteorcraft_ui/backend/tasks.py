@@ -12,16 +12,12 @@ RECOVERY_KINDS = frozenset(("export_run",))
 _RECOVERABLE = ("cancelled", "failed", "unconfirmed")
 
 
-def _output_root(path):
-    return path.with_name(path.stem + "_files") / "outputs"
-
-
 def resume_request(request, record):
     kind = request.get("kind")
     if kind not in RECOVERY_KINDS or record.get("kind") != kind or record.get("state") not in _RECOVERABLE:
         raise ValueError("此任务类型或状态没有可恢复记录。")
     output = Path(record.get("output") or "")
-    if (output.parent != _output_root(request["path"]) or not output.name.startswith(kind + "-")
+    if (output.parent != request["files_dir"] / "outputs" or not output.name.startswith(kind + "-")
             or not _OUTPUT.fullmatch(output.name)):
         raise ValueError("缺少当前工程对应的任务目录。")
     return {**request, "recovery_output": output.name}

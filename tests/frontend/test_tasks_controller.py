@@ -76,6 +76,7 @@ class TaskControllerTests(unittest.TestCase):
         task_id = self.tasks.current["id"]
         self.tasks._timer.stop()
         path = self.session.path
+        self.session.save()
         self.session.close()
         self.session.open(path)
         self.tasks.bind()

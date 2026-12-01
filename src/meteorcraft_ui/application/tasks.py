@@ -24,10 +24,9 @@ def _now():
 
 
 class TaskStore:
-    def __init__(self, project_path):
-        path = Path(project_path).resolve(strict=True)
-        self.project = path
-        self.files = path.with_name(path.stem + "_files")
+    def __init__(self, files_dir, on_write=None):
+        self.files = _plain_path(Path(files_dir))
+        self.on_write = on_write
         self.folder = self.files / "task-history"
         self._active = {}
         self._last_write = {}
@@ -54,6 +53,8 @@ class TaskStore:
             stream.flush()
             os.fsync(stream.fileno())
         pending.replace(path)
+        if self.on_write:
+            self.on_write(self.files)
 
     def begin(self, kind, *, resumed_from=None):
         if kind not in KINDS:

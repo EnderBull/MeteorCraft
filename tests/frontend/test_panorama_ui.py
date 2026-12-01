@@ -41,7 +41,7 @@ class PanoramaUiTests(unittest.TestCase):
     def test_type_then_preview_controls(self):
         window = MainWindow()
         try:
-            window.show_project("全景", "panorama-ui-test.json", False, "panorama")
+            window.show_project("全景", "panorama-ui-test.mcproj", False, "panorama")
             window.show()
             self.app.processEvents()
             self.assertEqual(window.current_page, "panorama")

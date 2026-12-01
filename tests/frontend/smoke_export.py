@@ -1,7 +1,6 @@
 """Native A/B delivery on synthetic TIFFs, with no edits to user photographs."""
 import argparse
 import hashlib
-import json
 import os
 from pathlib import Path
 import time
@@ -25,6 +24,7 @@ from meteorcraft_ui.application.session import ProjectSession
 from meteorcraft_ui.qt_runtime import prepare_qt
 from meteorcraft_ui.ui.theme import apply_theme
 from meteorcraft_ui.ui.window import MainWindow
+from tests.frontend.package_fixture import read_project, write_project
 from external_reference_fixture import bind_external_reference
 
 prepare_qt()
@@ -57,12 +57,12 @@ profile = CameraCalibrationProfile(512, 384, "rectilinear", 255.5, 191.5, 576., 
     residual_tps_affine_x=np.zeros(3), residual_tps_affine_y=np.zeros(3))
 model = Model(512, 384,
     FramePose(icrs_to_camera=np.array([[0,1,0],[0,0,1],[1,0,0]], float)), profile)
-payload = json.loads(project_path.read_text(encoding="utf-8"))
+payload = read_project(project_path)
 manual = [[[80., 80.], [140., 80.], [140., 125.], [80., 125.]]]
 source = payload["sources"][0]
 source.update(astrometry={"image_signature": signature(photo), "payload": model.to_json_payload()},
               polygons=manual, expansion_px=3, feather_px=4, user_note="preserve manual geometry")
-project_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+write_project(project_path, payload)
 output = folder / "delivery"
 output.mkdir()
 sentinel = output / "existing.tif"

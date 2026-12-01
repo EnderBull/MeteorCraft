@@ -83,7 +83,7 @@ class FocusTests(unittest.TestCase):
         QtTest.QTest.mouseClick(window._home, QtCore.Qt.LeftButton, pos=QtCore.QPoint(2, 2))
         app.processEvents()
         self.assertTrue(all(not tile._card.property('focused') for tile in tiles))
-        window.show_project('工程', 'focus-test.json', False)
+        window.show_project('工程', 'focus-test.mcproj', False)
         button = window._nav_buttons['panorama']
         QtTest.QTest.mouseClick(button, QtCore.Qt.LeftButton)
         app.processEvents()

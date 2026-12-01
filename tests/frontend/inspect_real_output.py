@@ -7,6 +7,7 @@ import argparse
 import json
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 
 import cv2
 import numpy as np
@@ -31,15 +32,22 @@ def main():
     parser.add_argument("--evidence", required=True, type=Path)
     args = parser.parse_args()
     sys.path.insert(0, str(args.backend_root))
+    from meteor_align.project import load_project_data
+    from meteorcraft_ui.application.project_package import read_package
+
+    args.evidence.mkdir(parents=True, exist_ok=False)
+    with TemporaryDirectory(dir=args.evidence) as workspace:
+        document = read_package(args.project, workspace)
+        inspect_delivery(args, load_project_data(document, args.project.resolve().parent))
+
+
+def inspect_delivery(args, project):
     from meteor_align.astrometry import mapping_factory
     from meteor_align.core import star_points
     from meteor_align.final_export import image_info
     from meteor_align.image_input import read_image
     from meteor_align.meteor_background import linear_to_srgb
-    from meteor_align.project import load_project
 
-    args.evidence.mkdir(parents=True, exist_ok=False)
-    project = load_project(args.project)
     source = next(row for row in project["sources"] if row["id"] == args.source_id)
     paths = [args.delivery / name for name in
              ("01_全景底图.tif", "02_流星合并透明层.tif", "03_完整合成图.tif")]

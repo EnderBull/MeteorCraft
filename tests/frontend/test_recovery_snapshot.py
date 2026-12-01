@@ -1,6 +1,5 @@
 """Persist unsaved source state and restore an independent project explicitly."""
 
-import json
 import os
 import subprocess
 import sys
@@ -11,6 +10,7 @@ from unittest.mock import patch
 
 from meteorcraft_ui.application.recovery import RecoveryStore
 from meteorcraft_ui.application.session import ProjectError, ProjectSession
+from tests.frontend.package_fixture import read_project, write_project
 
 
 class ProjectRecoveryTest(unittest.TestCase):
@@ -55,7 +55,7 @@ os._exit(0)
         photo.write_bytes(b"input unchanged")
         model = self.folder / "model.json"
         model.write_text("{}", encoding="utf-8")
-        path = self.folder / (name + ".json")
+        path = self.folder / (name + ".mcproj")
         source = {"id": "sky", "path": photo.name, "original_path": photo.name, "usage": "both",
                   "polygons": [[[0, 0], [1, 0], [0, 2]]], "mystery_path": "leave/relative",
                   "astrometry": {"origin": model.name, "image_signature": [photo.name, 42, 99]}}
@@ -63,12 +63,15 @@ os._exit(0)
                     "unknown": {"relative": "keep/as/is"}, "local_projection": {"recipe": "old/recipe.json", "roll": 3},
                     "meteorcraft_ui": {"last_page": "materials", "preparation": {"state": "completed", "output": "old/"},
                                        "panorama_repair_undo": {"preview": {}}, "meteor_review": {
-                                           "version": 1, "status": "applied", "frames": {"sky": {
-                                               "status": "candidates", "candidates": [{"id": "candidate-1", "status": "accepted",
-                                                                                       "applied": True, "polygon": source["polygons"][0]}]
+                                           "version": 1, "status": "applied", "binding": "obsolete", "frames": {"sky": {
+                                               "status": "candidates", "expansion_px": 20, "feather_px": 12,
+                                               "astrometry": source["astrometry"],
+                                               "candidates": [{"id": "candidate-1", "status": "accepted", "applied": True,
+                                                               "polygon": source["polygons"][0],
+                                                               "mapped_polygon": source["polygons"][0]}]
                                            }}
                                        }}}
-        path.write_text(json.dumps(document), encoding="utf-8")
+        write_project(path, document)
         return path, photo
 
     def test_crash_restore_rebases_known_paths_leaves_source_and_retires_after_publish(self):
@@ -80,9 +83,9 @@ os._exit(0)
         self.assertTrue(row["can_restore"])
         snapshot = self.store.get(snapshot_id)
         self.assertNotIn("groups", snapshot["document"])
-        self.assertEqual(snapshot["document"]["sources"][0]["path"], "sky.tif")
+        self.assertEqual(snapshot["document"]["sources"][0]["path"], str(photo))
         self.assertEqual(snapshot["document"]["meteorcraft_ui"]["last_page"], "meteors")
-        target = self.folder / "recovered" / "new.json"
+        target = self.folder / "recovered" / "new.mcproj"
         target.parent.mkdir()
         target.write_text("occupied", encoding="utf-8")
         with self.assertRaises(ProjectError):
@@ -94,7 +97,7 @@ os._exit(0)
         self.assertEqual(self.session.path, target)
         self.assertEqual(self.session.name, target.stem)
         self.assertFalse(self.session.dirty)
-        document = json.loads(target.read_text(encoding="utf-8"))
+        document = read_project(target)
         self.assertEqual(original.read_bytes(), old_source)
         self.assertEqual(photo.read_bytes(), b"input unchanged")
         self.assertEqual(document["reference"], str(photo))
@@ -109,7 +112,7 @@ os._exit(0)
         self.assertEqual(review["status"], "stale")
         self.assertEqual(review["frames"]["sky"]["candidates"][0]["status"], "accepted")
         self.assertFalse(review["frames"]["sky"]["candidates"][0]["applied"])
-        self.assertTrue(target.with_name(target.stem + "_files").is_dir())
+        self.assertFalse(target.with_name(target.stem + "_files").exists())
         self.assertEqual(self.store.list_snapshots(), [])
         self.session.close()
         self.session.open(target)
@@ -139,6 +142,16 @@ os._exit(0)
         with patch.object(self.store, "_alive", return_value=False):
             self.assertEqual(self.store.list_snapshots(), [])
 
+    def test_old_json_project_slots_do_not_block_package_recovery(self):
+        self.store.root.mkdir()
+        for index in range(3):
+            (self.store.root / f"snapshot-slot-{index}.json").write_text("{}", encoding="utf-8")
+        self.assertEqual(self.store.list_snapshots(), [])
+        self.session.create("new", self.folder)
+        self.session.set_last_page("settings")
+        saved = self.store.write(self.session.capture_recovery_snapshot())
+        self.assertTrue((self.store.root / f"snapshot-{saved['id']}.mcproj").is_file())
+
     def test_published_save_succeeds_when_only_retirement_marker_fails(self):
         self.session.create("save-finalize", self.folder)
         self.session.set_last_page("panorama")
@@ -154,7 +167,7 @@ os._exit(0)
         with patch.object(RecoveryStore, "_write_slot", fail_retirement):
             self.session.save()
         self.assertFalse(self.session.dirty)
-        self.assertEqual(json.loads(self.session.path.read_text(encoding="utf-8"))["meteorcraft_ui"]["last_page"], "panorama")
+        self.assertEqual(read_project(self.session.path)["meteorcraft_ui"]["last_page"], "panorama")
         self.assertIsNone(self.store.write(captured))
         with patch.object(self.store, "_alive", return_value=False):
             self.assertEqual(self.store.list_snapshots(), [])
@@ -166,7 +179,9 @@ os._exit(0)
         ids = [self._child(path) for path in paths[1:]]
         self.assertEqual({row["id"] for row in self.store.list_snapshots()}, set(ids))
         self.assertEqual(len(list(self.store.root.glob("snapshot-slot-*.json"))), 3)
-        destination = self.folder / "attempt.json"
+        self.assertEqual({p.stem for p in self.store.root.glob("snapshot-*.mcproj")},
+                         {"snapshot-" + snapshot_id for snapshot_id in ids})
+        destination = self.folder / "attempt.mcproj"
         with self.assertRaises(ProjectError):
             self.session.restore_recovery_snapshot(selected, destination)
         self.assertFalse(destination.exists())
@@ -175,7 +190,7 @@ os._exit(0)
         original, _ = self._fixture()
         snapshot_id = self._child(original)
         selected = self.store.get(snapshot_id)
-        destination = self.folder / "copy.json"
+        destination = self.folder / "copy.mcproj"
         with patch("meteorcraft_ui.application.session._publish_new", side_effect=OSError("publication failed")):
             with self.assertRaisesRegex(ProjectError, "publication failed"):
                 self.session.restore_recovery_snapshot(selected, destination)

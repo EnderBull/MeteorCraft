@@ -53,7 +53,7 @@ class TaskController(QtCore.QObject):
         self._generation += 1
         self.token = token
         try:
-            self.store = TaskStore(self.session.path) if self.session.path else None
+            self.store = TaskStore(self.session.files_dir, self.session.mark_files_changed) if self.session.path else None
         except Exception as error:
             self.store = None
             self.window.show_error(f"无法读取工程任务记录：{error}")

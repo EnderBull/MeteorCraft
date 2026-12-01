@@ -83,7 +83,7 @@ def _verify_quality(catalog, model, payload, settings):
 
 
 def solve_reference(session, captured, supplied, progress, cancelled):
-    calibration.check_current(session, captured)
+    files = calibration.check_current(session, captured)
     if cancelled():
         raise InterruptedError("共同底图定位已停止。")
     record, identity = _destination(session, captured)
@@ -93,7 +93,7 @@ def solve_reference(session, captured, supplied, progress, cancelled):
     catalog = preparation.catalog
     settings = catalog.validate_settings({**supplied, "independent": False, "batch_neighbors": False,
                                           "reuse_existing": False, "blind_enabled": True})
-    artifact = preparation._output({"kind": "reference-solve", "path": captured[1]})
+    artifact = preparation._output({"kind": "reference-solve", "files_dir": files})
     result = []
 
     def receive(index, model, row):

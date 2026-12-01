@@ -333,7 +333,7 @@ class SettingsPage(QWidget):
         for title, detail in (
             ("准备素材与底图", "导入 8／16 位 RGB TIFF，确认底图或流星用途。底图照片可直接选择接片类型并检查构图。"),
             ("流星处理与导出", "只需全景时可直接导出。合成流星时先采用底图，再检测、检查候选，最后检查范围与正式导出。"),
-            ("保存工程", "工程 JSON 与同名 _files 目录需一起保留。原片保留原位置。"),
+            ("保存工程", "工程与预览、构图、遮罩等配套数据统一保存在单个 .mcproj 文件中，移动或备份只需保留该文件；原片保留在原位置。"),
         ):
             group, content = detail_group(title, expanded=False)
             content.addWidget(label(detail, "caption", wrap=True))

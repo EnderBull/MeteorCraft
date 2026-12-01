@@ -159,16 +159,9 @@ class PreparationBackend:
         return result
 
     def _output(self, request):
-        project_path = request["path"]
-        sidecar = project_path.with_name(project_path.stem + "_files")
-        parent = project_path.parent
-        if sidecar.parent != parent or parent.resolve(strict=True) != parent:
-            raise ValueError("项目目录已变化，请重新打开工程。")
-        outputs = sidecar / "outputs"
-        self.storage.persistent_path(outputs)
-        for directory in (sidecar, outputs):
-            _plain_path(directory).mkdir(exist_ok=True)
-            _plain_path(directory)
+        files = _plain_path(request["files_dir"])
+        outputs = self.storage.task_data_path(files / "outputs")
+        _plain_path(outputs).mkdir(exist_ok=True)
         output = outputs / (request["kind"] + "-" + uuid4().hex)
         output.mkdir()
         return _plain_path(output)

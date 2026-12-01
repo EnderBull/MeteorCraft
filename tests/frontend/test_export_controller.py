@@ -35,7 +35,7 @@ class ExportControllerTests(unittest.TestCase):
         owner.window._meteors = SimpleNamespace(block_manual_draft=Mock(return_value=False))
         for name in ("set_export_preview", "set_export_task_result", "set_export_context", "show_error"):
             setattr(owner.window, name, Mock())
-        owner.session = SimpleNamespace(path=Path("test.json"), export_status={"route": "B"})
+        owner.session = SimpleNamespace(path=Path("test.mcproj"), export_status={"route": "B"})
         owner.processing = SimpleNamespace(start=Mock(return_value=True))
         owner.busy = False
         owner.tasks = SimpleNamespace(running=False)

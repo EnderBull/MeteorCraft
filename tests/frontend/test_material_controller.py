@@ -1,6 +1,5 @@
 """Real TIFF import lifecycle and async task ownership at the GUI boundary."""
 import hashlib
-import json
 import os
 from pathlib import Path
 import tempfile
@@ -15,6 +14,7 @@ import numpy as np
 import tifffile
 from PyQt5 import QtCore, QtWidgets
 
+from tests.frontend.package_fixture import read_project
 from meteorcraft_ui.app import ProjectController
 from meteorcraft_ui.application.session import ProjectSession
 from meteorcraft_ui.qt_runtime import prepare_qt
@@ -102,7 +102,7 @@ class MaterialControllerTests(unittest.TestCase):
         self.wait_until(lambda: self.controller._preview_thread is None)
         self.assertTrue(self.controller.save())
         project_path = self.session.path
-        payload = json.loads(project_path.read_text(encoding="utf-8"))
+        payload = read_project(project_path)
         self.assertEqual(2, len(payload["sources"]))
         self.controller.return_home()
         self.assertIsNone(self.session.path)
@@ -135,7 +135,9 @@ class MaterialControllerTests(unittest.TestCase):
             release.set()
             self.wait_until(lambda: not self.controller.busy)
         self.assertEqual(original, self.session.project)
-        self.assertFalse(self.session.dirty)
+        self.assertTrue(self.session.dirty)
+        self.assertEqual(self.controller.tasks.store.records()[0]["state"], "cancelled")
+        self.assertTrue(self.controller.save())
         self.controller._show_import_issues([{"path": "invalid.tif", "reason": "无法读取"}])
         self.controller.return_home()
         self.assertIsNone(self.controller._import_report)

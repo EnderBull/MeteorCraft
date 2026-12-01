@@ -4,12 +4,12 @@ import json,uuid
 import numpy as np
 from .local_checkpoint import LocalCheckpoint,file_hash
 from .project import save_project
-from .storage import persistent_path
+from .storage import task_data_path
 
 
 class PreparationCache:
     def __init__(self,folder,project,inputs,settings):
-        self.folder=persistent_path(folder);self.guard=LocalCheckpoint(self.folder,project,settings,inputs)
+        self.folder=task_data_path(folder);self.guard=LocalCheckpoint(self.folder,project,settings,inputs)
         self.hits=0
 
     def read(self,name):

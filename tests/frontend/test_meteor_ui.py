@@ -36,7 +36,7 @@ class MeteorUiTests(unittest.TestCase):
 
     def setUp(self):
         self.window = MainWindow()
-        self.window.show_project("流星", "meteor-ui-test.json", False, page="meteors")
+        self.window.show_project("流星", "meteor-ui-test.mcproj", False, page="meteors")
         self.window.show()
         self.page = self.window._meteors
         self.app.processEvents()

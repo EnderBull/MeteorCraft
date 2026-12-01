@@ -15,8 +15,7 @@ class PanoramaBackend:
 
 
     def _check_root(self, request, output, kinds):
-        path = request["path"]
-        expected = path.with_name(path.stem + "_files") / "outputs"
+        expected = request["files_dir"] / "outputs"
         for part in (expected.parent, expected, output):
             _plain_path(part)
         kinds = (kinds,) if isinstance(kinds, str) else kinds

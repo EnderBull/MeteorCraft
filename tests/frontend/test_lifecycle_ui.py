@@ -1,5 +1,4 @@
 """One small real-backend GUI lifecycle and its loss-prevention boundaries."""
-import json
 import os
 from pathlib import Path
 import tempfile
@@ -11,6 +10,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt5 import QtCore, QtWidgets
 
+from tests.frontend.package_fixture import read_project
 from meteorcraft_ui.app import ProjectController
 from meteorcraft_ui.application.session import ProjectError, ProjectSession
 from meteorcraft_ui.ui.dialogs import NewProjectDialog, UnsavedChangesDialog
@@ -78,7 +78,8 @@ class LifecycleTests(unittest.TestCase):
         self.window.grab().save(str(self.cache / "home-1280.png"))
         path = self._create()
         self.assertTrue(path.is_file())
-        self.assertTrue(path.with_name(path.stem + "_files").is_dir())
+        self.assertEqual(path.suffix, ".mcproj")
+        self.assertFalse(path.with_name(path.stem + "_files").exists())
         for page in ("panorama", "meteors", "export", "settings", "materials"):
             self.window.show_project(self.session.name, str(path), self.session.dirty, page=page)
             self.window.page_requested.emit(page)
@@ -96,7 +97,7 @@ class LifecycleTests(unittest.TestCase):
             loop.exec_()
         self.window.save_requested.emit()
         self.assertFalse(self.session.dirty)
-        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload = read_project(path)
         self.assertEqual(payload["schema_version"], 1)
         self.assertEqual(payload["meteorcraft_ui"]["last_page"], "settings")
         self.controller.return_home()
@@ -117,11 +118,11 @@ class LifecycleTests(unittest.TestCase):
             self.controller.return_home()
         self.assertEqual(self.session.path, path)
         self.assertTrue(self.session.dirty)
-        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["meteorcraft_ui"]["last_page"], "materials")
+        self.assertEqual(read_project(path)["meteorcraft_ui"]["last_page"], "materials")
 
     def test_invalid_open_preserves_session_and_busy_exit_is_blocked(self):
         path = self._create()
-        bad = self.folder / "damaged.json"
+        bad = self.folder / "damaged.mcproj"
         bad.write_text("not a project", encoding="utf-8")
         self.assertFalse(self.controller.open_project(bad))
         self.assertEqual(self.session.path, path)

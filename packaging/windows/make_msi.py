@@ -78,6 +78,18 @@ def build(freeze, output):
                       ("ProgramsDir","LocalAppDataFolder","Programs"),("INSTALLDIR","ProgramsDir","METEOR~1|MeteorCraft"),
                       ("ProgramMenuFolder","TARGETDIR","."),("DesktopFolder","TARGETDIR",".")])
     rows("Feature",[("Application",None,"MeteorCraft "+version,"Panorama and meteor desktop application",1,1,"INSTALLDIR",0)])
+    association = "ProjectAssociation"
+    # Per-user 64-bit component with an HKCU registry key path.
+    rows("Component", [(association, guid("project-association"), "INSTALLDIR", 256 | 4, None, "ProjectType")])
+    rows("FeatureComponents", [("Application", association)])
+    project_key = r"Software\Classes\MeteorCraft.Project"
+    rows("Registry", [
+        ("ProjectExtension", 1, r"Software\Classes\.mcproj", None, "MeteorCraft.Project", association),
+        ("ProjectType", 1, project_key, None, "MeteorCraft Project", association),
+        ("ProjectIcon", 1, project_key + r"\DefaultIcon", None, "[INSTALLDIR]MeteorCraft.exe,0", association),
+        ("ProjectOpen", 1, project_key + r"\shell\open\command", None,
+         '"[INSTALLDIR]MeteorCraft.exe" "%1"', association),
+    ])
     rows("AdminExecuteSequence", sequence.AdminExecuteSequence)
     rows("InstallExecuteSequence", [(action, condition, {"RemoveExistingProducts": 1510, "LaunchConditions": 300}.get(action, position))
                                     for action, condition, position in sequence.InstallExecuteSequence])

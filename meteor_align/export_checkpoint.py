@@ -65,8 +65,11 @@ def validate_export_job(job):
 
 def export_binding(job):
     validate_export_job(job)
+    # Packaged tasks carry their source settings so extracted paths and file
+    # signatures can be rebound before the full comparison on resume.
+    inputs = ("request_inputs",) if "request_inputs" in job else ("project_path", "request_digest")
     return {key: job[key] for key in (
-        "project_path", "request_digest", "route", "project", "size", "background",
+        *inputs, "route", "project", "size", "background",
         "dependencies", "parent", "parent_identity", "clipped_selections", "external_reference", "meteor_layer_only",
     )}
 

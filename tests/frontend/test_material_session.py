@@ -1,7 +1,6 @@
 """Exercise material import and persistence with real TIFF files."""
 
 import hashlib
-import json
 import os
 import threading
 import unittest
@@ -12,6 +11,7 @@ from tempfile import TemporaryDirectory
 import numpy as np
 import tifffile
 
+from tests.frontend.package_fixture import read_project, write_project
 from meteorcraft_ui.application.session import ProjectSession
 
 
@@ -49,7 +49,7 @@ class MaterialSessionTest(unittest.TestCase):
         paths = [existing, same_name, same_name, other, gray, corrupt, truncated, renamed]
         hashes = {path: hashlib.sha256(path.read_bytes()).digest() for path in paths}
 
-        project_path = self.directory / "旧工程.json"
+        project_path = self.directory / "旧工程.mcproj"
         calibration = {"mode": "manual", "group_id": "ungrouped", "note": "校准数据"}
         existing_record = {
             "id": "星空", "path": "旧/星空.tif", "polygons": [[[0, 0], [4, 0], [0, 4]]],
@@ -61,7 +61,7 @@ class MaterialSessionTest(unittest.TestCase):
             "local_projection": {"recipe": "配套/已有配方.json", "roll": 1.25},
             "meteorcraft_ui": {"last_page": "meteors", "other": "保留"},
         }
-        project_path.write_text(json.dumps(old_project, ensure_ascii=False), encoding="utf-8")
+        write_project(project_path, old_project)
         original = project_path.read_bytes()
         self.session.open(project_path)
         token = self.session.material_token
@@ -92,11 +92,11 @@ class MaterialSessionTest(unittest.TestCase):
         self.session.set_material_enabled("星空_2", "meteor", False)
 
         self.session.save()
-        saved = json.loads(project_path.read_text(encoding="utf-8"))
+        saved = read_project(project_path)
         self.assertEqual({
-            **existing_record, "usage": "both", "base_enabled": False, "meteor_enabled": True,
+            **existing_record, "path": str(existing), "usage": "both", "base_enabled": False, "meteor_enabled": True,
         }, saved["sources"][0])
-        self.assertEqual(old_project["reference"], saved["reference"])
+        self.assertEqual(str(existing), saved["reference"])
         self.assertEqual(old_project["unknown"], saved["unknown"])
         self.assertEqual(old_project["local_projection"], saved["local_projection"])
         self.assertEqual({
