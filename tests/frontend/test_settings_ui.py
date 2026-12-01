@@ -103,11 +103,13 @@ class SettingsUiTests(unittest.TestCase):
         finally:
             painter.end()
 
-        # Sample the main meteor head and search its trail above the horizon.
-        head = image.pixelColor(15, 33)
+        # The ivory fireball head sits to the right of the summit on the upper plate.
+        head = image.pixelColor(45, 22)
         self.assertEqual(head.alpha(), 255)
-        self.assertGreaterEqual(min(head.red(), head.green(), head.blue()), 245)
-        trail = [image.pixelColor(x, y) for y in range(19, 33) for x in range(19, 36)]
+        self.assertGreaterEqual(head.red(), 245)
+        self.assertGreaterEqual(head.green(), 230)
+        self.assertTrue(190 <= head.blue() <= 225)
+        trail = [image.pixelColor(x, y) for y in range(18, 21) for x in range(24, 33)]
         self.assertTrue(any(
             pixel.alpha() == 255 and pixel.red() >= 160
             and pixel.red() - pixel.green() >= 15 and pixel.green() - pixel.blue() >= 15
