@@ -6,7 +6,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 from uuid import uuid4
 
-import imagecodecs
 import numpy as np
 import tifffile
 
@@ -15,7 +14,8 @@ from . import target_sky
 from .display_color import tiff_color_options
 from .export_progress import portion, stage as report_stage
 from .formal_workspace import workspace
-from .panorama_encoding import lzw_tiff_bytes
+from .imagecodecs_runtime import require_codec, tiff_codec_errors
+from .panorama_encoding import _profile, lzw_tiff_bytes
 from .project import binding, signature
 from .stitch_meteor import base_identity, check, current_alignment, geometry
 from .stitch_meteor_layer import (
@@ -176,6 +176,7 @@ def _signals(plan, size, storage, icc, adobe, block, progress, cancelled):
 
 
 def _segments(tif, signals, storage, layer_only, block, adobe, progress, cancelled, bits=16, base_only=False):
+    lzw_encode = require_codec("LZW").lzw_encode
     page = tif.pages[0]
     height, width, _ = page.shape
     bh, bw = block
@@ -197,7 +198,7 @@ def _segments(tif, signals, storage, layer_only, block, adobe, progress, cancell
         entries = signals.get((by,bx))
         if layer_only and not entries:
             if shape not in blanks:
-                blanks[shape] = imagecodecs.lzw_encode(np.zeros(shape,np.uint16 if bits == 16 else np.uint8))
+                blanks[shape] = lzw_encode(np.zeros(shape,np.uint16 if bits == 16 else np.uint8))
             yield blanks[shape]
             continue
         tif.filehandle.seek(offset)
@@ -208,7 +209,7 @@ def _segments(tif, signals, storage, layer_only, block, adobe, progress, cancell
         segment, _, _ = page.decode(encoded, index)
         base = segment[0]
         if base_only or not entries:
-            yield imagecodecs.lzw_encode(((base.astype(np.uint32) + 128) // 257).astype(np.uint8))
+            yield lzw_encode(((base.astype(np.uint32) + 128) // 257).astype(np.uint8))
             continue
         composite, layer = base.copy(), np.zeros_like(base)
         for top, left, signal_shape, position in entries:
@@ -225,12 +226,12 @@ def _segments(tif, signals, storage, layer_only, block, adobe, progress, cancell
             layer = np.zeros_like(base)
         if layer_only:
             straight_layer(base,composite,layer)
-        yield imagecodecs.lzw_encode(layer if layer_only else composite)
+        yield lzw_encode(layer if layer_only else composite)
 
 
 def write_pair(base_path, plan, options, work, stage, progress, cancelled, include_base=False):
     size = stitch.export_size(plan.native_size, options)
-    with tifffile.TiffFile(base_path) as tif, TemporaryFile(dir=work) as storage:
+    with tiff_codec_errors(), tifffile.TiffFile(base_path) as tif, TemporaryFile(dir=work) as storage:
         page = tif.pages[0]
         if (page.shape != (size[1],size[0],4) or page.dtype != np.uint16 or page.compression.name != "LZW"
                 or int(page.predictor) != 1 or tif.byteorder != "<" or int(page.planarconfig) != 1):

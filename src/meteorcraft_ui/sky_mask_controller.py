@@ -132,7 +132,6 @@ class SkyMasks(QtCore.QObject):
         self.page.sky_actions.setVisible(failed)
 
     def refresh(self):
-        from meteor_align import target_sky
         project = self.session.project or {}
         meta = project.get("meteorcraft_ui", {})
         base = meta.get("selected_reference") or {}
@@ -150,6 +149,7 @@ class SkyMasks(QtCore.QObject):
                 self.worker.cancelled.set()
             self.status("")
             return
+        from meteor_align import target_sky
         mask = meta.get("target_sky_mask")
         if target_sky.matches(project):
             changed = self.checked != (key, mask)

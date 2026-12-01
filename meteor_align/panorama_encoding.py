@@ -5,12 +5,12 @@ from pathlib import Path
 from tempfile import TemporaryFile
 from time import perf_counter
 
-import imagecodecs
 import numpy as np
 import tifffile
 from PIL import Image, ImageCms
 
 from .image_input import validate_page
+from .imagecodecs_runtime import require_codec, tiff_codec_errors
 from .panorama_output import normalize
 
 
@@ -83,6 +83,7 @@ def _source_blocks(source, page, *, rows=None):
 
 
 def _convert_rgb(pixels, source_icc, target_icc):
+    imagecodecs = require_codec("CMS")
     return imagecodecs.cms_transform(
         np.ascontiguousarray(pixels, dtype=np.uint16), source_icc, target_icc,
         colorspace="RGB", outcolorspace="RGB", outdtype="uint16",
@@ -118,6 +119,7 @@ def _encode_block(pixels, target, source_icc, target_icc, background, converter=
 
 
 def _lzw_segments(source, page, rows, tile, dtype, source_icc, target_icc, cancelled, converter):
+    lzw_encode = require_codec("LZW").lzw_encode
     blocks = _source_blocks(source, page, rows=rows)
     try:
         for _, _, pixels in blocks:
@@ -130,7 +132,7 @@ def _lzw_segments(source, page, rows, tile, dtype, source_icc, target_icc, cance
             else:
                 encoded = np.zeros(shape, dtype=dtype)
             _encode_block(pixels, encoded[:height, :width], source_icc, target_icc, None, converter)
-            yield imagecodecs.lzw_encode(encoded)
+            yield lzw_encode(encoded)
     finally:
         blocks.close()
 
@@ -206,7 +208,7 @@ def encode_panorama(source, destination, options, *, cancelled=None, timings=Non
     quality = values["quality"]
 
     source, destination = Path(source), Path(destination)
-    with tifffile.TiffFile(source) as tiff:
+    with tiff_codec_errors(), tifffile.TiffFile(source) as tiff:
         if len(tiff.pages) != 1:
             raise ValueError("全景编码需要单页 TIFF。")
         page = tiff.pages[0]

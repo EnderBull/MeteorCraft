@@ -77,6 +77,70 @@ class AutoProjectionTests(unittest.TestCase):
                 self.assertEqual(chosen['requested'], 'auto')
                 self.assertTrue(chosen['reason'])
 
+    def test_desktop_auto_fits_the_first_valid_chart(self):
+        from meteor_align import desktop_stitch as stitch
+
+        def canvas(native, name, source, projection, field, extent):
+            return projection, *extent, field
+
+        cases = [
+            # A contained back point rejects stereo and rectilinear. A contained pole rejects cylindrical.
+            (None, (55, 40), 'singularity', 'equirectangular', 3),
+            ('auto', (128, 104), 'singularity', 'equirectangular', 2),
+            ('auto', (55, 40), 'back point', 'cylindrical', 3),
+            ('auto', (55, 40), 'unprojectable point', 'stereographic', 2),
+            ('auto', (55, 40), 'fov', 'stereographic', 2),
+            ('auto', (55, 40), 'stretch', 'stereographic', 2),
+            ('auto', (55, 40), 'finite canvas', 'stereographic', 2),
+            (None, (55, 40), 'valid', 'rectilinear', 1),
+        ]
+        for requested, angles, failure, expected, checks in cases:
+            with self.subTest(requested=requested, angles=angles, failure=failure):
+                native = Mock()
+                native.modify.side_effect = lambda name, source, *options: source
+
+                def contained(native, centered, sizes, positions):
+                    return failure == 'singularity' or (failure == 'back point' and len(positions) == 1)
+
+                def transform(chart, footprint):
+                    projection, width, height, field = chart
+                    points = np.array([[.45, .45], [.55, .55]]) * [width, height]
+                    if projection == 0:
+                        if failure == 'unprojectable point':
+                            points[1] = -1
+                        elif failure == 'fov':
+                            points[1, 0] = width
+                        elif failure == 'stretch':
+                            points[:, 1] += 2 * height
+                        elif failure == 'finite canvas' and field < 179:
+                            points[0, 1] = -10
+                    return points
+
+                native.transform.side_effect = transform
+                with (patch.object(stitch, '_coverage', return_value=(*angles, 0., 0.)),
+                      patch.object(stitch, '_contained', side_effect=contained) as check,
+                      patch.object(stitch, '_canvas', side_effect=canvas),
+                      patch.object(stitch, '_parameters', side_effect=lambda chart: chart)):
+                    layout, name = stitch._local_layout(native, 'equi', None, None, requested)
+                self.assertEqual(name, expected)
+                self.assertEqual(layout.pto[0], stitch.HUGIN_PROJECTIONS[name])
+                self.assertEqual(check.call_count, checks)
+
+    def test_desktop_manual_singularity_gives_guidance_and_native_errors_propagate(self):
+        from meteor_align import desktop_stitch as stitch
+
+        native = Mock()
+        with (patch.object(stitch, '_coverage', return_value=(55, 40, 0., 0.)),
+              patch.object(stitch, '_contained', return_value=True) as contained):
+            with self.assertRaisesRegex(ValueError, '奇点.*请切换为「等距柱状展开」'):
+                stitch._local_layout(native, 'equi', None, None, 'rectilinear')
+            contained.assert_called_once()
+
+            contained.side_effect = ValueError('Hugin 返回的几何采样数量与输入不符。')
+            with self.assertRaisesRegex(ValueError, '几何采样数量'):
+                stitch._local_layout(native, 'equi', None, None, 'auto')
+            self.assertEqual(contained.call_count, 2)
+
     def test_override_and_surround_defaults(self):
         self.assertEqual(select_projection(360, 180, full_sphere=True)['projection'], 'surround')
         selected = select_projection(360, 180, full_sphere=True, override='equirectangular')

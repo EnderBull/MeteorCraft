@@ -184,13 +184,14 @@ def freeze(destination):
             copy(source, runtime.joinpath(*parts))
     (runtime / "python310._pth").write_text("Lib\nDLLs\n.\nLib/site-packages\n..\n../src\n", "ascii")
     deps = distribution_closure()
-    for dist in deps.values():
+    for name, dist in deps.items():
         for relative in dist.files or ():
             rel = Path(relative)
             if rel.is_absolute() or not wanted_dependency(rel):
                 continue
             source = Path(dist.locate_file(relative))
-            if source.is_file():
+            # Codec extensions are loaded on demand. A partial wheel can pass UI startup.
+            if name == "imagecodecs" or source.is_file():
                 copy(source, runtime / "Lib/site-packages" / rel)
 
     upstream = REPO / ".cache/hugin-baseline/hugin.msi"
@@ -222,6 +223,11 @@ def freeze(destination):
     subprocess.run([str(runtime / "python.exe"), "-I", "-B", "-c",
                     "from meteorcraft_ui.app import ProjectController; import meteor_align.project, "
                     "meteor_align.desktop_stitch, meteor_align.auto_target_sky, meteor_align.stitch_meteor, rawpy"],
+                   cwd=app, check=True)
+    subprocess.run([str(runtime / "python.exe"), "-I", "-B", "-c",
+                    "import imagecodecs as codecs\n"
+                    "assert codecs.cms_profile('srgb')\n"
+                    "assert codecs.lzw_decode(codecs.lzw_encode(b'MeteorCraft')) == b'MeteorCraft'"],
                    cwd=app, check=True)
     manifest = {"version": VERSION, "base_commit": subprocess.check_output(["git","rev-parse","HEAD"], cwd=REPO,text=True).strip(),
                 "wheels": {name: dist.version for name,dist in sorted(deps.items())}, "hugin_msi_sha256": HUGIN_SHA,
