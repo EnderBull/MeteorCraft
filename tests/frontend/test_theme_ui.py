@@ -10,9 +10,9 @@ import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import QPoint, Qt
 from PyQt5.QtGui import QColor, QPalette
-from PyQt5.QtWidgets import QApplication, QFrame, QPushButton, QStyle, QStyleOptionButton
+from PyQt5.QtWidgets import QApplication, QComboBox, QFrame, QMenu, QPushButton, QStyle, QStyleOptionButton
 
 from meteorcraft_ui.qt_runtime import prepare_qt
 from meteorcraft_ui.ui.import_dialog import ImportMaterialsDialog
@@ -68,6 +68,52 @@ class ThemeUiTests(unittest.TestCase):
         self.app = QApplication.instance() or QApplication([])
         apply_theme(self.app, "dark")
         self.addCleanup(apply_theme, self.app, "dark")
+
+    def test_material_counter_blends_into_navigation(self):
+        window = MainWindow()
+        window.allow_close = True
+        self.addCleanup(window.close)
+        count = window._material_count
+        count.setText("8")
+        button = count.parentWidget()
+        button.resize(160, 40)
+        for mode in ("dark", "light"):
+            apply_theme(self.app, mode)
+            for checked in (True, False):
+                with self.subTest(mode=mode, checked=checked):
+                    button.setChecked(checked)
+                    button.layout().activate()
+                    image = button.grab().toImage()
+                    x = count.x()
+                    y = count.geometry().center().y()
+                    self.assertEqual(image.pixelColor(x, y), image.pixelColor(x - 1, y))
+
+    def test_popup_corners_in_both_themes(self):
+        combo = QComboBox()
+        combo.addItems(["局部接片", "360° 全景"])
+        combo.show()
+        self.addCleanup(combo.close)
+        menu = QMenu()
+        menu.addAction("局部接片")
+        self.addCleanup(menu.close)
+        for mode in ("dark", "light"):
+            apply_theme(self.app, mode)
+            for control in (combo, menu):
+                with self.subTest(mode=mode, control=type(control).__name__):
+                    if control is combo:
+                        combo.showPopup()
+                        popup = combo.view().window()
+                    else:
+                        menu.popup(QPoint(20, 20))
+                        popup = menu
+                    self.app.processEvents()
+                    self.assertTrue(popup.isVisible())
+                    self.assertTrue(popup.testAttribute(Qt.WA_TranslucentBackground))
+                    self.assertTrue(popup.windowFlags() & Qt.NoDropShadowWindowHint)
+                    image = popup.grab().toImage()
+                    self.assertEqual(image.pixelColor(0, 0).alpha(), 0)
+                    self.assertEqual(image.pixelColor(image.width() // 2, 2), QColor(TOKENS["surface_1"]))
+                    popup.hide()
 
     def test_switch_themes_and_render_button_border_and_focus(self):
         app = self.app

@@ -295,8 +295,8 @@ QToolButton[role="nav"] {{
     text-align: left; padding: 0 12px; font-size: {font_lg}px;
 }}
 QLabel[role="materialCount"] {{
-    background: {surface_2}; color: {text_secondary}; font-size: {font_xs}px;
-    border: 0; border-radius: 10px; padding: 0 6px; font-family: Consolas, monospace;
+    background: transparent; color: {text_tertiary}; font-size: {font_sm}px;
+    border: 0; padding: 0 2px; font-family: "Cascadia Mono", Consolas, monospace;
 }}
 QToolButton[role="nav"]:hover {{ background: {nav_hover_bg}; color: {text_primary}; }}
 QToolButton[role="nav"]:checked {{
@@ -360,18 +360,19 @@ QPushButton[role="materialFilter"]:checked {{
     background: {segment_active_bg}; color: {text_primary}; border-color: {segment_active_border};
 }}
 QPushButton[role="materialFilter"][keyboardFocus="true"]:focus {{ border: 2px solid {accent_outline}; }}
+QComboBoxPrivateContainer {{ background: transparent; border: 0; }}
 QMenu, QComboBox QAbstractItemView {{
     font-family: "Microsoft YaHei UI", "Segoe UI Variable Text", "Segoe UI";
     font-size: {font_md}px; font-weight: normal;
-    background: {surface_1}; border: 1px solid {menu_border}; padding: 4px;
+    background: {surface_1}; border: 1px solid {menu_border}; padding: 4px; border-radius: 8px;
 }}
 QComboBox QAbstractItemView {{
-    selection-background-color: {accent_subtle}; selection-color: {accent_text};
+    outline: none; selection-background-color: {accent_selection}; selection-color: {accent_text};
 }}
 QComboBox QAbstractItemView::item {{
+    border: 0; outline: none;
     min-height: 30px; padding: 4px 10px; border-radius: 5px; color: {text_primary};
 }}
-QMenu {{ border-radius: 8px; }}
 QMenu::item {{
     min-height: 28px; padding: 4px 14px; border-radius: 5px; color: {text_primary};
 }}
@@ -390,6 +391,7 @@ QComboBox[keyboardFocus="true"]:focus, QTableView#materialsTable[keyboardFocus="
     border: 2px solid {accent_outline};
 }}
 QComboBox {{
+    combobox-popup: 0;
     min-height: {sm_content}px; padding: 0 8px; border-radius: {radius_control}px;
     border: {control_border_width}px solid {input_border}; background: {input_bg};
 }}

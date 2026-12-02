@@ -67,6 +67,7 @@ class WindowsFreezeTests(unittest.TestCase):
         from PIL import Image
 
         recipe = runpy.run_path(str(RECIPE / "make_msi.py"))
+        version = runpy.run_path(str(RECIPE / "freeze.py"))["VERSION"]
         with TemporaryDirectory() as folder:
             root = Path(folder)
             freeze = root / "freeze"
@@ -76,7 +77,7 @@ class WindowsFreezeTests(unittest.TestCase):
             icon.parent.mkdir()
             shutil.copyfile(sys.executable, exe)
             Image.new("RGB", (16, 16)).save(icon)
-            manifest = {"version": "1.1.2", "files": {
+            manifest = {"version": version, "files": {
                 path.relative_to(freeze).as_posix(): recipe["digest"](path) for path in (exe, icon)}}
             (freeze / "manifest.json").write_text(json.dumps(manifest), encoding="utf8")
             output = root / "sample.msi"

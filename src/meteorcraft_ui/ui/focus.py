@@ -6,7 +6,9 @@ from PyQt5.QtCore import QEvent, QObject, QPointF, QRectF, Qt
 from PyQt5.QtGui import QColor, QPainter, QPainterPath, QPen
 
 from .theme import TOKENS
-from PyQt5.QtWidgets import QApplication, QDialog, QProxyStyle, QStyle, QStyleFactory, QWidget
+from PyQt5.QtWidgets import (
+    QAbstractItemView, QApplication, QDialog, QMenu, QProxyStyle, QStyle, QStyleFactory, QWidget,
+)
 
 
 class KeyboardFocusFilter(QObject):
@@ -14,6 +16,18 @@ class KeyboardFocusFilter(QObject):
         if not isinstance(widget, QWidget):
             return False
         kind = event.type()
+        if kind in (QEvent.Polish, QEvent.Show):
+            combo_popup = widget.metaObject().className() == "QComboBoxPrivateContainer"
+            if combo_popup or isinstance(widget, QMenu):
+                flags = widget.windowFlags() | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint
+                if flags != widget.windowFlags():
+                    widget.setWindowFlags(flags)
+                widget.setAttribute(Qt.WA_TranslucentBackground)
+            if combo_popup:
+                widget.layout().setContentsMargins(0, 0, 0, 0)
+                view = widget.findChild(QAbstractItemView)
+                if view is not None:
+                    view.viewport().setAutoFillBackground(False)
         if (sys.platform == "win32" and kind in (QEvent.Polish, QEvent.Show, QEvent.ApplicationPaletteChange)
                 and isinstance(widget, QDialog) and widget.isWindow()
                 and not widget.windowFlags() & Qt.FramelessWindowHint):
@@ -72,6 +86,9 @@ class KeyboardFocusStyle(QProxyStyle):
         return super().pixelMetric(metric, option, widget)
 
     def drawPrimitive(self, element, option, painter, widget=None):
+        if (element == QStyle.PE_PanelMenu and widget is not None
+                and widget.metaObject().className() == "QComboBoxPrivateContainer"):
+            return
         if element in (QStyle.PE_IndicatorCheckBox, QStyle.PE_IndicatorItemViewItemCheck):
             size = TOKENS["check_size"]
             box = QRectF(0, 0, size, size)
@@ -100,6 +117,8 @@ class KeyboardFocusStyle(QProxyStyle):
         # Native Qt item delegates must obey the same modality as the QSS
         # controls; clicking a table row must not add another focus rectangle.
         if element == QStyle.PE_FrameFocusRect:
+            if widget is not None and widget.window().metaObject().className() == "QComboBoxPrivateContainer":
+                return
             focused = QApplication.focusWidget()
             if focused is None or not focused.property("keyboardFocus"):
                 return
