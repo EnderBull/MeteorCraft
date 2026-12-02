@@ -101,7 +101,7 @@ class TestAutoSky(unittest.TestCase):
         candidate = {"decision":"accepted","source":[[4,4],[10,5],[10,10]]}
         row = dict(id="M1",usage="meteor",stitch_alignment={"candidates":[candidate]})
         project = dict(sources=[row],meteorcraft_ui=dict(selected_reference=record,target_sky_mask=auto))
-        with patch("meteor_align.stitch_meteor_layer.projected_box",return_value=((3,3),(12,12))):
+        with patch("meteor_align.stitch_meteor_layer.projected_regions", return_value=([((3,3),(12,12))], False)):
             np.testing.assert_array_equal(target_sky.load_mask(project),matte)
             self.assertEqual([name for name, _ in target_sky.review_regions(project, flags)], ["M1"])
             np.testing.assert_array_equal(target_sky.load_mask(project,formal=True),matte)

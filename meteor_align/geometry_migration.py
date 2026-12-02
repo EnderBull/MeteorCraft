@@ -278,7 +278,9 @@ def _holdout(model, old, new, transform, stars, manual):
 
 
 def _track_candidates(model, coverage, *, verify_extent=True):
+    from .stitch_meteor_layer import _wrap_delta, _wrap_period, projected_regions
     chart, camera = model["chart"], model["camera"]
+    period = _wrap_period(model)
     holdout = model.get("holdout", [])
     stars = np.array([row["target"] for row in holdout])
     predictions = np.array([row["predicted"] for row in holdout])
@@ -303,15 +305,15 @@ def _track_candidates(model, coverage, *, verify_extent=True):
         if visible and coverage is not None:
             cx, cy = np.floor(contour).astype(int).T
             visible = coverage[cy,cx].all()
-        if accepted and verify_extent and (not np.isfinite(contour).all()
-                         or np.max(np.linalg.norm(contour-np.roll(contour,1,axis=0),axis=1)) > .25*chart["size"][0]
-                         or not meteor.monotone(source, np.asarray(camera["size"]), camera["kind"],
-                                                camera["focal"], np.asarray(camera["params"]))):
-            raise ValueError("已保留流星的投影无效或不连续，请核对定位。")
-        if accepted and verify_extent and not visible:
-            from .stitch_meteor_layer import projected_box
-            # An empty intersection is valid; an undefined projection still raises.
-            projected_box(source, model, chart["size"])
+        if accepted and verify_extent:
+            jumps = _wrap_delta(contour - np.roll(contour, 1, axis=0), period)
+            if (not np.isfinite(contour).all() or np.max(np.linalg.norm(jumps, axis=1)) > .25*chart["size"][0]
+                    or not meteor.monotone(source, np.asarray(camera["size"]), camera["kind"],
+                                           camera["focal"], np.asarray(camera["params"]))):
+                raise ValueError("已保留流星的投影无效或不连续，请核对定位。")
+            if period is not None or not visible:
+                # A wrapped contour can enclose a pole even when every sample is on canvas.
+                projected_regions(source, model, chart["size"])
         if not np.isfinite(outline).all():
             item.update(target=[], local_status="超出投影范围")
             item.pop("nearest_distance_px",None)

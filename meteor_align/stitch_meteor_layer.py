@@ -127,16 +127,37 @@ def _sky_signal(pixels, polygon, adobe):
     return signal, mask
 
 
-def _inverse(target, model, anchor, transform):
+def _wrap_period(model):
+    chart = model["chart"]
+    scale = chart.get("scale")
+    if (chart.get("kind") in (1, 2, 5) and scale is not None and scale > 0
+            and ("axes" not in chart or np.allclose(chart["axes"], np.eye(2), atol=1e-6))):
+        return float(2 * np.pi * scale)
+    return None
+
+
+def _wrap_delta(delta, period):
+    if period is None:
+        return delta
+    wrapped = np.array(delta, dtype=float, copy=True)
+    wrapped[..., 0] = (wrapped[..., 0] + .5*period) % period - .5*period
+    return wrapped
+
+
+def _inverse(target, model, anchor, transform, period=None):
     """Invert the persisted forward model locally, verifying its pixel residual."""
-    source = anchor + (target - forward(anchor[None], model)) @ transform.T
-    for _ in range(5):
+    source = anchor + _wrap_delta(target - forward(anchor[None], model), period) @ transform.T
+    for _ in range(8 if period is not None else 5):
         estimate = forward(source, model)
-        delta = target - estimate
-        if np.max(np.linalg.norm(delta, axis=1)) < .01:
+        delta = _wrap_delta(target - estimate, period)
+        converged = np.linalg.norm(delta, axis=1) < .01
+        if converged.all():
             break
-        a = forward(source+[1, 0], model) - estimate
-        b = forward(source+[0, 1], model) - estimate
+        if period is not None:
+            # A viewport can split a tile. Give each sample the same stopping point.
+            delta[converged] = 0
+        a = _wrap_delta(forward(source+[1, 0], model) - estimate, period)
+        b = _wrap_delta(forward(source+[0, 1], model) - estimate, period)
         det = a[:, 0]*b[:, 1]-a[:, 1]*b[:, 0]
         if not np.isfinite(det).all() or np.any(np.abs(det) < 1e-10):
             raise ValueError("选区经过投影奇点，请缩小选区。")
@@ -176,22 +197,9 @@ def _contains_projection_pole(edges, model):
     return False
 
 
-def projected_region(polygon, model, size):
-    """Return the output pixel bounds and whether the projected outline was clipped."""
-    polygon = np.asarray(polygon, dtype=float)
-    if not np.isfinite(polygon).all():
-        raise ValueError("原片选区坐标无效，请检查选区。")
-    # Include curved edge extrema, even when the polygon has only four vertices.
-    edges = np.concatenate([np.linspace(a,b,max(2,int(np.linalg.norm(a-b)/4)+2))
-                            for a,b in zip(polygon,np.roll(polygon,-1,axis=0))])
-    boundary = forward(edges, model)
-    if not np.isfinite(boundary).all():
-        raise ValueError("选区经过投影奇点，请检查选区和星点定位。")
-    limit = np.asarray(size) - .5
-    clipped = bool(np.any(boundary < -.5) or np.any(boundary > limit))
+def _clipped_box(boundary, size, limit, *, periodic=False):
+    clipped = np.any(boundary < -.5) or np.any(boundary > limit)
     if clipped:
-        if np.linalg.matrix_rank(boundary - boundary[0]) < 2 or _contains_projection_pole(edges, model):
-            raise ValueError("选区经过投影奇点，请检查选区和星点定位。")
         # Clip the sampled outline, not only its bounding rectangle. Both ends
         # may be outside while the middle still crosses the canvas.
         for axis, edge, sense in ((0, -.5, 1), (0, limit[0], -1),
@@ -205,16 +213,71 @@ def projected_region(polygon, model, size):
                 if b_in:
                     corners.append(b)
             if len(corners) < 3:
-                empty = np.zeros(2, dtype=int)
-                return (empty, empty), True
+                return None
             boundary = np.asarray(corners)
+    if periodic or clipped:
         x, y = (boundary - boundary[0]).T
         if abs(x @ np.roll(y, -1) - y @ np.roll(x, -1)) <= 1e-8:
-            empty = np.zeros(2, dtype=int)
-            return (empty, empty), True
+            return None
     low = np.maximum(0, np.floor(boundary.min(axis=0)).astype(int)-1)
     high = np.minimum(size, np.ceil(boundary.max(axis=0)).astype(int)+2)
-    return (low, high), clipped
+    return low, high
+
+
+def projected_regions(polygon, model, size):
+    """Return pixel bounds for each visible copy of the projected outline."""
+    polygon = np.asarray(polygon, dtype=float)
+    if not np.isfinite(polygon).all():
+        raise ValueError("原片选区坐标无效，请检查选区。")
+    # Include curved edge extrema and repeat the first point to measure winding.
+    edges = np.concatenate([np.linspace(a,b,max(2,int(np.linalg.norm(a-b)/4)+2))
+                            for a,b in zip(polygon,np.roll(polygon,-1,axis=0))])
+    boundary = forward(edges, model)
+    singular = "选区经过投影奇点，请检查选区和星点定位。"
+    if not np.isfinite(boundary).all():
+        raise ValueError(singular)
+    limit = np.asarray(size) - .5
+    period = _wrap_period(model)
+    if period is not None:
+        boundary[:, 0] = np.unwrap(boundary[:, 0], period=period)
+        if abs(boundary[-1, 0] - boundary[0, 0]) > .5*period:
+            raise ValueError(singular)
+    clipped = bool(np.any(boundary < -.5) or np.any(boundary > limit))
+    if clipped or period is not None:
+        if np.linalg.matrix_rank(boundary - boundary[0]) < 2 or _contains_projection_pole(edges, model):
+            raise ValueError(singular)
+    if period is None:
+        box = _clipped_box(boundary, size, limit)
+        return ([box], clipped) if box is not None else ([], True)
+
+    x, y = boundary.T
+    first = int(np.ceil((-.5 - x.max()) / period))
+    last = int(np.floor((limit[0] - x.min()) / period))
+    boxes = []
+    for k in range(first, last + 1):
+        box = _clipped_box(boundary + [k*period, 0], size, limit, periodic=True)
+        if box is None:
+            continue
+        low, high = box
+        if boxes and np.all(low < boxes[-1][1]) and np.all(boxes[-1][0] < high):
+            boxes[-1] = np.minimum(boxes[-1][0], low), np.maximum(boxes[-1][1], high)
+        else:
+            boxes.append(box)
+    if abs(size[0] - period) <= 1.5:
+        clipped = bool(np.any(y < -.5) or np.any(y > limit[1]))
+    return boxes, clipped or not boxes
+
+
+def projected_region(polygon, model, size):
+    """Return the enclosing pixel bounds for callers that expect a single box."""
+    boxes, clipped = projected_regions(polygon, model, size)
+    if not boxes:
+        empty = np.zeros(2, dtype=int)
+        return (empty, empty), clipped
+    if len(boxes) == 1:
+        return boxes[0], clipped
+    lows, highs = zip(*boxes)
+    return (np.min(lows, axis=0), np.max(highs, axis=0)), clipped
 
 
 def projected_box(polygon, model, size):
@@ -222,14 +285,22 @@ def projected_box(polygon, model, size):
     return box
 
 
+def _sample_tiles(boxes):
+    for low, high in boxes:
+        for top in range(low[1], high[1], 24):
+            for left in range(low[0], high[0], 48):
+                yield left, top, min(48, high[0]-left), min(24, high[1]-top)
+
+
 def _resample(polygon, source, model, source_icc, base_icc, adobe, size, cancelled, *, clip=None, box=None,
-              read_crop=None):
+              boxes=None, read_crop=None):
     polygon = np.asarray(polygon, dtype=float)
-    low, high = projected_box(polygon, model, size) if box is None else box
+    if boxes is None:
+        boxes = [box] if box is not None else projected_regions(polygon, model, size)[0]
     if clip is not None:
-        low = np.maximum(low, clip[:2])
-        high = np.minimum(high, clip[2:])
-    if np.any(high <= low):
+        boxes = [(np.maximum(low, clip[:2]), np.minimum(high, clip[2:])) for low, high in boxes]
+    boxes = [(low, high) for low, high in boxes if np.all(np.greater(high, low))]
+    if not boxes:
         return
     origin = np.maximum(0, np.floor(polygon.min(axis=0)).astype(int)-16)
     end = np.minimum(source.shape[1::-1], np.ceil(polygon.max(axis=0)).astype(int)+17)
@@ -241,41 +312,43 @@ def _resample(polygon, source, model, source_icc, base_icc, adobe, size, cancell
     signal, mask = _sky_signal(crop, polygon-origin, adobe)
     anchor = polygon.mean(axis=0)
     center, dx, dy = forward(anchor+np.array([[0,0],[1,0],[0,1]]), model)
-    transform = np.linalg.inv(np.column_stack((dx-center,dy-center)))
+    period = _wrap_period(model)
+    transform = np.linalg.inv(_wrap_delta(np.array([dx, dy]) - center, period).T)
     # Integrate in target pixel area, including partially covered edge pixels.
     sampling = int(np.clip(np.ceil(np.linalg.norm(transform, ord=2)), 4, 16))
     step = np.arange(sampling) / sampling + .5/sampling - .5
     support = mask.astype(np.float32)
     premultiplied = signal*support[...,None]
-    for top in range(low[1], high[1], 24):
-        for left in range(low[0], high[0], 48):
-            check(cancelled)
-            width, height = min(48,high[0]-left), min(24,high[1]-top)
-            x = (np.arange(left,left+width)[:,None]+step).ravel()
-            y = (np.arange(top,top+height)[:,None]+step).ravel()
-            xx,yy = np.meshgrid(x,y)
-            target = np.column_stack((xx.ravel(),yy.ravel()))
-            points = _inverse(target,model,anchor,transform)
-            valid = np.isfinite(points).all(axis=1) & (np.linalg.norm(forward(points,model)-target,axis=1)<.05)
-            if not valid.all():
-                raise ValueError("选区反投影未收敛，请检查选区和星点定位。")
-            grid = (points-origin).reshape(*xx.shape,2).astype(np.float32)
-            alpha = cv2.remap(support,grid,None,cv2.INTER_LINEAR)
-            flux = cv2.remap(premultiplied,grid,None,cv2.INTER_LINEAR)
-            # Subpixel point-in-polygon keeps empty target pixels completely clear.
-            inside = np.zeros(len(points), dtype=bool)
-            px, py = points.T
-            for first, second in zip(polygon, np.roll(polygon, -1, axis=0)):
-                if first[1] != second[1]:
-                    crossed = (first[1] > py) != (second[1] > py)
-                    edge_x = first[0] + (py-first[1])*(second[0]-first[0])/(second[1]-first[1])
-                    inside ^= crossed & (px < edge_x)
-            support_here = inside.reshape(xx.shape)
-            alpha *= support_here
-            flux *= support_here[..., None]
-            yield (np.s_[top:top+height,left:left+width],
-                   cv2.resize(alpha,(width,height),interpolation=cv2.INTER_AREA),
-                   cv2.resize(flux,(width,height),interpolation=cv2.INTER_AREA))
+    if period is not None:
+        # Keep bilinear sums invariant to OpenCV's vector/scalar split at a tile edge.
+        premultiplied = premultiplied.astype(np.float64)
+    for left, top, width, height in _sample_tiles(boxes):
+        check(cancelled)
+        x = (np.arange(left,left+width)[:,None]+step).ravel()
+        y = (np.arange(top,top+height)[:,None]+step).ravel()
+        xx,yy = np.meshgrid(x,y)
+        target = np.column_stack((xx.ravel(),yy.ravel()))
+        points = _inverse(target, model, anchor, transform, period=period)
+        residual = _wrap_delta(forward(points, model) - target, period)
+        if not np.isfinite(points).all() or not (np.linalg.norm(residual, axis=1) < .05).all():
+            raise ValueError("选区反投影未收敛，请检查选区和星点定位。")
+        grid = (points-origin).reshape(*xx.shape,2).astype(np.float32)
+        alpha = cv2.remap(support,grid,None,cv2.INTER_LINEAR)
+        flux = cv2.remap(premultiplied,grid,None,cv2.INTER_LINEAR)
+        # Subpixel point-in-polygon keeps empty target pixels completely clear.
+        inside = np.zeros(len(points), dtype=bool)
+        px, py = points.T
+        for first, second in zip(polygon, np.roll(polygon, -1, axis=0)):
+            if first[1] != second[1]:
+                crossed = (first[1] > py) != (second[1] > py)
+                edge_x = first[0] + (py-first[1])*(second[0]-first[0])/(second[1]-first[1])
+                inside ^= crossed & (px < edge_x)
+        support_here = inside.reshape(xx.shape)
+        alpha *= support_here
+        flux *= support_here[..., None]
+        yield (np.s_[top:top+height,left:left+width],
+               cv2.resize(alpha,(width,height),interpolation=cv2.INTER_AREA),
+               cv2.resize(flux,(width,height),interpolation=cv2.INTER_AREA).astype(np.float32, copy=False))
 
 
 def blend_signal(background, composite, layer, alpha, flux, adobe):
@@ -367,8 +440,8 @@ def _render(project, cancelled, *, preview=False, occluded=None, outside=None, l
         for candidate in chosen:
             polygon = candidate.get("outline",candidate["source"])
             accepted += 1
-            (low, high), clipped = projected_region(polygon, model, base.shape[1::-1])
-            if np.any(high <= low):
+            boxes, clipped = projected_regions(polygon, model, base.shape[1::-1])
+            if not boxes:
                 if outside is not None:
                     outside.append(f"{row['id']} · {candidate.get('id','流星')}")
                 continue
@@ -381,7 +454,7 @@ def _render(project, cancelled, *, preview=False, occluded=None, outside=None, l
             before_mask = after_mask = False
             for area,alpha,flux in _resample(polygon,source,model,source_icc,base_icc,
                                              transfer,base.shape[1::-1],cancelled,
-                                             box=(low, high)):
+                                             boxes=boxes):
                 if np.any(alpha > 0):
                     visible = True
                     before_mask |= bool(np.any(flux > 0))

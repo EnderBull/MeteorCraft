@@ -96,7 +96,7 @@ def review_flags(record, mask):
 
 def review_regions(project, flags, *, include_clear=False):
     """Include the interpolation margin and curved mapped edges of each retained track."""
-    from .stitch_meteor_layer import projected_box
+    from .stitch_meteor_layer import projected_regions
     if flags is None and not include_clear:
         return []
     regions = []
@@ -109,11 +109,9 @@ def review_regions(project, flags, *, include_clear=False):
                 continue
             polygon = candidate.get("outline", candidate["source"])
             size = flags.shape[::-1] if flags is not None else project["meteorcraft_ui"]["selected_reference"]["size"]
-            (l,t),(r,b) = projected_box(polygon, model, size)
-            if r <= l or b <= t:
-                continue
-            if include_clear or flags[t:b,l:r].any():
-                regions.append((row["id"], (int(l),int(t),int(r),int(b))))
+            for (l,t),(r,b) in projected_regions(polygon, model, size)[0]:
+                if include_clear or flags[t:b,l:r].any():
+                    regions.append((row["id"], (int(l),int(t),int(r),int(b))))
     return regions
 
 

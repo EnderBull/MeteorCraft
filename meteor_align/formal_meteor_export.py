@@ -19,7 +19,7 @@ from .panorama_encoding import _profile, lzw_tiff_bytes
 from .project import binding, signature
 from .stitch_meteor import base_identity, check, current_alignment, geometry
 from .stitch_meteor_layer import (
-    _resample, blend_signal, meteor_profile, projected_box, projected_region, resized_model, straight_layer,
+    _resample, blend_signal, meteor_profile, projected_regions, resized_model, straight_layer,
 )
 
 
@@ -120,8 +120,8 @@ def requirements(plan, options, include_base=False):
     signals = 0
     for _, model, polygons in scaled_sources(plan, size):
         for polygon in polygons:
-            low, high = projected_box(polygon, model, size)
-            signals += 16 * int(high[0]-low[0]) * int(high[1]-low[1])
+            for low, high in projected_regions(polygon, model, size)[0]:
+                signals += 16 * int(high[0]-low[0]) * int(high[1]-low[1])
     return base + max(work, signals), (2 + int(include_base)) * lzw_tiff_bytes(size, options["bits"])
 
 
@@ -139,19 +139,20 @@ def _signals(plan, size, storage, icc, adobe, block, progress, cancelled):
     for index, (path, model, polygons) in enumerate(scaled_sources(plan, size)):
         check(cancelled)
         report_stage(progress, 100*index/len(plan.sources), f"投影流星选区 · {Path(path).name}")
-        boxes = []
+        regions = []
         for polygon in polygons:
-            box, clipped = projected_region(polygon, model, size)
-            if np.all(box[1] > box[0]):
-                boxes.append((polygon, box, clipped))
-        if not boxes:
+            boxes, clipped = projected_regions(polygon, model, size)
+            if boxes:
+                regions.append((polygon, boxes, clipped))
+        if not regions:
             continue
         with tifffile.TiffFile(path) as tif:
             source = tif.pages[0].asarray()
             source_icc, _ = meteor_profile(tif.pages[0], bool(plan.external_image))
-        for polygon, box, clipped in boxes:
+        for polygon, boxes, clipped in regions:
             visible = False
-            for area, alpha, flux in _resample(polygon, source, model, source_icc, icc, adobe, size, cancelled, box=box):
+            for area, alpha, flux in _resample(polygon, source, model, source_icc, icc, adobe, size, cancelled,
+                                              boxes=boxes):
                 if not alpha.any():
                     continue
                 visible = True

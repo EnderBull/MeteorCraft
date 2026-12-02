@@ -13,7 +13,7 @@ from .formal_meteor_export import reviewed_plan, scaled_sources
 from .preview_seams import PreviewSeams
 from .project import signature
 from .stitch_meteor import check, detail_record
-from .stitch_meteor_layer import _resample, blend_signal, display_meteor_pixels, meteor_profile, projected_box, straight_layer
+from .stitch_meteor_layer import _resample, blend_signal, display_meteor_pixels, meteor_profile, projected_regions, straight_layer
 from .viewport_renderer import ViewportRenderer
 
 
@@ -136,9 +136,9 @@ class MeteorViewportSource:
             sky_transform = target_sky.coordinates(composition, size)
         regions = []
         for path, model, polygons in scaled_sources(self.plan, size):
-            entries = [(polygon, *projected_box(polygon, model, size)) for polygon in polygons]
-            regions.append((path, model, [(polygon, low, high) for polygon, low, high in entries
-                                          if np.all(high > low)]))
+            entries = [(polygon, low, high) for polygon in polygons
+                       for low, high in projected_regions(polygon, model, size)[0]]
+            regions.append((path, model, entries))
 
         def compose(base, bounds, profile, cancelled):
             x, y, right, bottom = bounds

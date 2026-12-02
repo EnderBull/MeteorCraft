@@ -17,6 +17,7 @@ from meteor_align.project import binding, signature
 from meteor_align.stitch_meteor_layer import export
 from meteor_align.target_sky import reviewed_mask
 from meteor_align import target_sky, formal_meteor_export as formal
+from meteor_align import stitch_meteor_layer as meteor_layer
 
 
 class StitchLayerTest(unittest.TestCase):
@@ -221,3 +222,148 @@ class StitchLayerTest(unittest.TestCase):
                 else:
                     self.assertFalse(layer.any())
                     np.testing.assert_array_equal(composite, base)
+
+
+class LongitudeSeamTest(unittest.TestCase):
+    def setUp(self):
+        self.size = (128, 64)
+        self.chart = dict(size=list(self.size), center=[63.5, 31.5], scale=128/(2*np.pi), kind=2)
+        self.camera = dict(size=[64, 64], focal=32, params=[0]*8, kind="rectilinear",
+                           orientation=np.diag([-1, 1, -1]).tolist())
+        self.polygon = [[11, 26], [51, 26], [51, 38], [11, 38]]
+        self.candidate = dict(source=self.polygon, decision="accepted")
+        self.model = dict(camera=self.camera, chart=self.chart, candidates=[self.candidate])
+        self.photo = np.full((64, 64, 3), 10000, np.uint16)
+        self.photo[29:34, 13:51] = np.linspace(42000, 56000, 38, dtype=np.uint16)[None, :, None]
+
+    def test_bounds_clipping_review_and_migration(self):
+        from meteor_align.geometry_migration import _track_candidates
+        size = self.size
+        for kind in (1, 2, 5):
+            with self.subTest(kind=kind):
+                self.chart["kind"] = kind
+                boxes, clipped = meteor_layer.projected_regions(self.polygon, self.model, size)
+                self.assertFalse(clipped)
+                (left, left_end), (right, right_end) = boxes
+                self.assertEqual((left[0], right_end[0]), (0, size[0]))
+                self.assertLess(left_end[0], 32)
+                self.assertGreater(right[0], 96)
+                low, high = meteor_layer.projected_box(self.polygon, self.model, size)
+                np.testing.assert_array_equal(low, np.minimum(left, right))
+                np.testing.assert_array_equal(high, np.maximum(left_end, right_end))
+                # Narrower or shorter canvases genuinely cut the track.
+                for crop in ((120, 64), (128, 32)):
+                    pieces, clipped = meteor_layer.projected_regions(self.polygon, self.model, crop)
+                    self.assertTrue(clipped)
+                    self.assertTrue(pieces)
+                _track_candidates(self.model, np.ones(size[::-1], bool))
+                self.assertEqual(self.candidate["decision"], "accepted")
+                np.testing.assert_array_equal(self.candidate["target"], meteor_layer.forward(self.polygon, self.model))
+
+        project = dict(sources=[dict(usage="meteor", id="M", stitch_alignment=self.model)])
+        flags = np.zeros(size[::-1], np.uint8)
+        flags[:, 64] = 255
+        self.assertEqual(target_sky.review_regions(project, flags), [])
+        for column, index in ((0, 0), (-1, 1)):
+            flags[:, column] = 255
+            low, high = boxes[index]
+            self.assertEqual(target_sky.review_regions(project, flags), [("M", (*low, *high))])
+            flags[:, column] = 0
+
+    def test_polar_singularity(self):
+        for sign in (-1, 1):
+            self.camera["orientation"] = [[1, 0, 0], [0, 0, -sign], [0, sign, 0]]
+            with self.assertRaisesRegex(ValueError, "选区经过投影奇点"):
+                meteor_layer.projected_regions(self.polygon, self.model, self.size)
+
+    def test_seam_samples_equal_the_same_track_on_the_central_meridian(self):
+        def sample(model):
+            signal = np.zeros((*self.size[::-1], 4), np.float32)
+            for area, alpha, flux in meteor_layer._resample(
+                    self.polygon, self.photo, model, None, None, False, self.size, lambda: False):
+                signal[area] = np.dstack((alpha, flux))
+            return signal
+
+        for kind in (1, 2, 5):
+            with self.subTest(kind=kind):
+                self.chart["kind"] = kind
+                central = dict(self.model, camera=dict(self.camera, orientation=np.eye(3).tolist()))
+                expected = np.roll(sample(central), self.size[0]//2, axis=1)
+                self.assertTrue(expected[31, [0, -1], 1].all())
+                np.testing.assert_array_equal(sample(self.model), expected)
+
+    def test_delivery_on_both_edges(self):
+        for external in (False, True):
+            with self.subTest(external=external), TemporaryDirectory() as folder:
+                self._verify_delivery(Path(folder).resolve(), external)
+
+    def _verify_delivery(self, folder, external):
+        from meteor_align.display_color import display_pixels
+        from meteor_align.meteor_viewport import MeteorViewportSource
+        from meteor_align.stitch_meteor import geometry
+
+        size = self.size
+        photo, target = folder/"meteor.tif", folder/"base.tif"
+        profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+        base = np.full((*size[::-1], 4), 18000, np.uint16)
+        base[..., 3] = 65535
+        tifffile.imwrite(photo, self.photo, photometric="rgb", iccprofile=profile)
+        tifffile.imwrite(target, base, photometric="rgb", extrasamples="unassalpha", iccprofile=profile,
+                         compression="lzw", tile=(16, 32))
+        record = dict(image=str(target), image_signature=signature(target), size=list(size))
+        if external:
+            chart = dict(self.chart, pose=np.eye(3).tolist(), image_signature=signature(target),
+                         verification=dict(training_stars=24, holdout_stars=6, holdout_median_px=.1, holdout_p95_px=.2))
+            record.update(flavor="external", external_chart=chart)
+        else:
+            pto = folder/"panorama.pto"
+            pto.write_bytes(b'p f2 w128 h64 v360\ni w64 h64 f0 v60 n"meteor.tif"\n'
+                            b'# meteorcraft-render {"bounds":[[0,0],[127,63]],"layers":[[64,64]],"wrap":true}\n')
+            record.update(flavor="desktop_stitch", stitch_geometry=dict(pto=signature(pto), sources=[signature(photo)]))
+        chart, _, deps = geometry(record)
+        model = dict(self.model, chart=chart, geometry_signature=deps[0])
+        if external:
+            model["correction"] = [[.25, .14], [.004, -.006], [0, .03], [0, 0], [.01, 0], [0, 0]]
+        row = dict(id="M", usage="meteor", path=str(photo), binding=binding(photo, target), stitch_alignment=model)
+        sky = np.full(size[::-1], 255, np.uint8)
+        project = dict(reference=str(target), sources=[row], meteorcraft_ui=dict(
+            selected_reference=record, target_sky_mask=target_sky.reviewed_mask(record, target_sky.png_bytes(sky))))
+
+        inverse = meteor_layer._inverse
+        def edge_inverse(points, *args, **kwargs):
+            self.assertFalse(np.any((points[:, 0] >= 32) & (points[:, 0] < 96)))
+            return inverse(points, *args, **kwargs)
+
+        with patch.object(meteor_layer, "_inverse", side_effect=edge_inverse):
+            output = export(project, folder)
+            plan = formal.reviewed_plan(project)
+            plan.native_size = size
+            if not external:
+                boxes, _ = meteor_layer.projected_regions(self.polygon, model, size)
+                with patch.object(formal.stitch, "export_requirements", return_value=(0, 0)):
+                    work, _ = formal.requirements(plan, {"percent": 100, "bits": 16})
+                self.assertEqual(work, 16 * sum(np.prod(high-low) for low, high in boxes))
+            formal.write_pair(target, plan, {"percent": 100}, folder, folder, lambda _: None, lambda: False)
+            seams = Mock()
+            seams.renderer.return_value = SimpleNamespace()
+            for layer_only, filename in ((True, "流星透明层.tif"), (False, "流星合成图.tif")):
+                pixels = tifffile.imread(output/filename)
+                with tifffile.TiffFile(folder/filename) as tif:
+                    self.assertTrue(tif.is_bigtiff)
+                    np.testing.assert_array_equal(tif.asarray(), pixels)
+                unchanged = np.zeros_like(base) if layer_only else base
+                np.testing.assert_array_equal(pixels[:, 32:96], unchanged[:, 32:96])
+                self.assertTrue((pixels[31, [0, -1], 0] > 18000).all())
+                display = display_pixels(pixels, False, profile)
+                preview = meteor_layer.preview_composite(project, lambda: False, layer_only=layer_only)
+                np.testing.assert_array_equal(preview, display)
+                viewport = MeteorViewportSource(project, native_size=size, preview_seams=seams, layer_only=layer_only)
+                renderer = viewport.renderer(*viewport.context)
+                for left, right in ((0, 7), (122, 128), (60, 68)):
+                    bounds = (left, 28, right, 35)
+                    area = np.s_[28:35, left:right]
+                    if external:
+                        _, actual = renderer.render(folder, bounds, lambda: False)
+                    else:
+                        actual = renderer.composite_window(base[area], bounds, profile, lambda: False)
+                    np.testing.assert_array_equal(actual, display[area])
