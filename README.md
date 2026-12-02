@@ -20,12 +20,12 @@ MeteorCraft is a Windows desktop application for nightscape and astrophotographe
 
 ## Download & Install (Recommended)
 
-Download the standalone Windows 64-bit installer **`MeteorCraft-1.1.2-windows-x64.msi`** from the **[Releases](https://github.com/menh6306-cyber/MeteorCraft/releases)** page. Double-click the installer to install **MeteorCraft 1.1.2** with its bundled Python, Qt, stitching tools, and runtime resources. Setup creates shortcuts in the Start menu and on the Desktop. This release is unsigned.
+Download the standalone Windows 64-bit installer **`MeteorCraft-1.2.0-windows-x64.msi`** from the **[Releases](https://github.com/menh6306-cyber/MeteorCraft/releases)** page. Double-click the installer to install **MeteorCraft 1.2.0** with its bundled Python, Qt, stitching tools, and runtime resources. Setup creates shortcuts in the Start menu and on the Desktop. This release is unsigned.
 
 Each release includes `SHA256SUMS.txt`. Open PowerShell in your download folder and run the following command to compare the hash against the corresponding MSI entry:
 
 ```powershell
-Get-FileHash .\MeteorCraft-1.1.2-windows-x64.msi -Algorithm SHA256
+Get-FileHash .\MeteorCraft-1.2.0-windows-x64.msi -Algorithm SHA256
 ```
 
 ## Key Features

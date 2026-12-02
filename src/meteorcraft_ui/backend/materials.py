@@ -19,6 +19,7 @@ def scan_materials(
     validate_page: Callable,
     progress: Progress | None,
     cancelled: Cancelled | None,
+    *, allow_ha=False,
 ) -> dict:
     """Validate TIFF directories without decoding pixel data."""
     files = list(paths)
@@ -30,7 +31,7 @@ def scan_materials(
         if cancelled is not None and cancelled():
             return {"items": [], "issues": issues, "cancelled": True}
         try:
-            items.append(_inspect_tiff(Path(path), validate_page))
+            items.append(_inspect_tiff(Path(path), validate_page, allow_ha))
         except (tifffile.TiffFileError, StructError, IndexError):
             issues.append({"path": str(path), "reason": "无法读取 TIFF 文件头或图像目录。"})
         except (OSError, ValueError, OverflowError) as error:
@@ -42,10 +43,14 @@ def scan_materials(
     return {"items": [] if was_cancelled else items, "issues": issues, "cancelled": was_cancelled}
 
 
-def _single_rgb_page(image: tifffile.TiffFile, validate_page: Callable) -> tuple[tifffile.TiffPage, int, int]:
+def _single_page(image: tifffile.TiffFile, validate_page: Callable, allow_ha=False) -> tuple[tifffile.TiffPage, int, int]:
     if len(image.pages) != 1:
         raise ValueError("TIFF 须恰好包含一个主图像页面，请选择单张照片。")
     page = image.pages[0]
+    if allow_ha:
+        from meteor_align.ha_image import _validate
+        _validate(page, 'ha')
+        return page, page.imagewidth, page.imagelength
     height, width, _ = validate_page(page, False)
     if page.axes != "YXS" or height < 1 or width < 1:
         raise ValueError("TIFF 的像素尺寸或 RGB 通道排列不受支持。")
@@ -54,12 +59,12 @@ def _single_rgb_page(image: tifffile.TiffFile, validate_page: Callable) -> tuple
     return page, width, height
 
 
-def _inspect_tiff(path: Path, validate_page: Callable) -> dict:
+def _inspect_tiff(path: Path, validate_page: Callable, allow_ha=False) -> dict:
     if path.suffix.lower() not in _TIFF_SUFFIXES:
         raise ValueError("请选择 .tif 或 .tiff 格式的照片。")
     path = path.resolve(strict=True)
     with tifffile.TiffFile(path) as image:
-        page, width, height = _single_rgb_page(image, validate_page)
+        page, width, height = _single_page(image, validate_page, allow_ha)
         offsets = page.dataoffsets
         counts = page.databytecounts
         size = image.filehandle.size
@@ -74,11 +79,11 @@ def _inspect_tiff(path: Path, validate_page: Callable) -> dict:
 
 
 def read_material_preview(
-    path: str | Path, display_rgb: Callable, validate_page: Callable,
+    path: str | Path, display_rgb: Callable, validate_page: Callable, *, allow_ha=False,
 ) -> np.ndarray:
     """Decode the validated TIFF page and bound both dimensions of the preview."""
     with tifffile.TiffFile(path) as image:
-        page, width, height = _single_rgb_page(image, validate_page)
+        page, width, height = _single_page(image, validate_page, allow_ha)
         pixels = page.asarray()
         icc = page.tags[34675].value if 34675 in page.tags else None
 
@@ -86,6 +91,12 @@ def read_material_preview(
         scale = _PREVIEW_LIMIT / max(width, height)
         size = (max(1, round(width * scale)), max(1, round(height * scale)))
         pixels = cv2.resize(pixels, size, interpolation=cv2.INTER_AREA)
+    if int(page.photometric) in (0, 1):
+        gray = pixels if pixels.ndim == 2 else pixels[..., 0]
+        if int(page.photometric) == 0:
+            gray = np.iinfo(gray.dtype).max - gray
+        return cv2.cvtColor((gray >> 8).astype(np.uint8) if gray.dtype == np.uint16 else gray, cv2.COLOR_GRAY2RGB)
+    pixels = pixels[..., :3]
     if icc:
         from meteor_align.display_color import display_pixels
         from meteor_align.image_input import normalize

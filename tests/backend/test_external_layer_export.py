@@ -28,7 +28,11 @@ class ExternalLayerExportTests(unittest.TestCase):
         with TemporaryDirectory(dir=Path.cwd()) as directory:
             self._verify_pair(Path(directory).resolve(), associated=True)
 
-    def _verify_pair(self, root, *, associated=False):
+    def test_ha_adoption_reaches_preview_viewport_and_both_delivery_depths(self):
+        with TemporaryDirectory(dir=Path.cwd()) as directory:
+            self._verify_pair(Path(directory), with_ha=True)
+
+    def _verify_pair(self, root, *, associated=False, with_ha=False):
         width, height = 81, 64
         size = [width, height]
         source, target = root / "source.tif", root / "external.tif"
@@ -71,6 +75,20 @@ class ExternalLayerExportTests(unittest.TestCase):
         project.save_project(document, scene)
         restored = project.load_project(document)
         self.assertEqual(restored["sources"][0]["stitch_alignment"], model)
+        if with_ha:
+            from meteor_align.ha_adoption import reference_binding
+            from meteorcraft_ui.ui.ha_jobs import adopt_effect
+            original_plan = formal.plan_export(restored, root)
+            ha_path, mask_path = root / "ha.tif", root / "sky.tif"
+            signal = np.zeros((height, width), np.uint16)
+            signal[12:46, 8:64] = 49000
+            tifffile.imwrite(ha_path, signal)
+            tifffile.imwrite(mask_path, sky)
+            layer = dict(path=str(ha_path), mode="identity", signature=project.signature(ha_path)[1:])
+            settings = dict(strength=80, protection=0, mask_path=str(mask_path), suppress_background=False, overlap="max")
+            effect = adopt_effect(target, [layer], settings, None, reference_binding(record), root, "draft", lambda: False)
+            restored["meteorcraft_ui"]["ha_adoption"] = effect
+            self._shared_export(root, restored, layer, settings, signal)
         plan = formal.plan_export(restored, root)
         self.assertEqual(plan.native_size, tuple(size))
         preview = preview_composite(restored, lambda: False)
@@ -81,6 +99,11 @@ class ExternalLayerExportTests(unittest.TestCase):
             with self.subTest(bits=bits, width=custom_width):
                 options = normalize({"bits": bits, "width": custom_width})
                 output = formal.export_pair(plan, options, root, None, lambda _:None, lambda:False, include_base=True)
+                if with_ha:
+                    original_output = formal.export_pair(original_plan, options, root, None, lambda _:None,
+                                                         lambda:False, include_base=True)
+                    np.testing.assert_array_equal(tifffile.imread(output / "流星透明层.tif"),
+                                                  tifffile.imread(original_output / "流星透明层.tif"))
                 arrays = []
                 for name in ("全景底图", "流星透明层", "流星合成图"):
                     with tifffile.TiffFile(output/f"{name}.tif") as tif:
@@ -100,6 +123,12 @@ class ExternalLayerExportTests(unittest.TestCase):
                     self.assertEqual(box, bounds)
                     expected = display_pixels(composite[11:37,9:48], False, icc)
                     np.testing.assert_allclose(pixels, expected, rtol=0, atol=int(bool(custom_width)))
+                    if with_ha and not custom_width:
+                        for mode, expected_layer in (("base_only", background), ("layer_only", layer)):
+                            source_view = MeteorViewportSource(restored, **{mode: True})
+                            viewport = source_view.renderer(*source_view.context)
+                            _, tile = viewport.render(None, box, lambda: False)
+                            np.testing.assert_array_equal(tile, display_pixels(expected_layer[11:37,9:48], False, icc))
                 maximum = (1 << bits) - 1
                 alpha = layer[..., 3:] / maximum
                 self.assertTrue(alpha.any())
@@ -108,12 +137,65 @@ class ExternalLayerExportTests(unittest.TestCase):
                 np.testing.assert_array_equal(recomposed, composite[..., :3])
                 if not custom_width:
                     expected = base.astype(background.dtype)*(257 if bits==16 else 1)
-                    np.testing.assert_array_equal(background, expected)
+                    if with_ha:
+                        self.assertGreater(background[24, 42, 0], expected[24, 42, 0])
+                        np.testing.assert_array_equal(background[..., 1:], expected[..., 1:])
+                        np.testing.assert_array_equal(background[:10], expected[:10])
+                    else:
+                        np.testing.assert_array_equal(background, expected)
                     self.assertFalse(alpha[:,20:23].any())
                     self.assertFalse(alpha[:,30:34].any())
                     self.assertFalse(alpha[:,44:].any())
                     if bits == 16:
                         np.testing.assert_array_equal(preview, display_pixels(composite,False,icc))
+
+    def _shared_export(self, root, scene, layer, ha_settings, signal):
+        from meteorcraft_ui.application.session import ProjectSession
+        from tests.frontend.package_fixture import write_project
+        from meteorcraft_ui.application.export import HA_OUTPUTS
+        record = scene["meteorcraft_ui"]["selected_reference"]
+        other = root / "other" / Path(layer["path"]).name
+        other.parent.mkdir()
+        tifffile.imwrite(other, np.full_like(signal, 31000))
+        ready = {**layer, "model": {"kind": "identity"}, "status": "ready"}
+        scene["meteorcraft_ui"]["ha"] = dict(
+            base=dict(kind="external", path=record["image"], signature=record["image_signature"][1:]),
+            settings=ha_settings, layers=[ready, {**ready, "path": str(other),
+                                                  "signature": project.signature(other)[1:], "include": False}])
+        path = root / "组合.mcproj"
+        write_project(path, scene)
+        session = ProjectSession(Path(__file__).resolve().parents[2])
+        try:
+            session.open(path)
+            session.set_export_settings(dict(output_directory=str(root), **dict.fromkeys(HA_OUTPUTS, True)))
+            for include in (True, False):
+                session.set_export_settings({"include_meteors": include})
+                for kind in ("export_inspect", "export_preview", "export_run"):
+                    req = session.create_processing_request(kind)
+                    self.assertEqual(req["ha_only"], not include)
+                    result = session.run_processing_request(req)
+                    self.assertEqual(result["state"], "completed", result.get("message"))
+                    result = session.apply_processing_result(req, result)
+                    self.assertEqual(result["state"], "completed", result.get("message"))
+                    if kind == "export_inspect":
+                        self.assertTrue(result["inspection"]["can_export"], result["message"])
+                products = {p["key"]: Path(p["path"]) for p in result["delivery"]["files"]}
+                self.assertEqual(set(products), set(HA_OUTPUTS) | ({"meteors", "composite"} if include else set()))
+                independent = [p for p in result["delivery"]["files"] if p["key"] == "ha_aligned"]
+                self.assertEqual(len({p["filename"] for p in independent}), 2)
+                np.testing.assert_array_equal(tifffile.imread(independent[0]["path"])[..., 0], signal)
+                np.testing.assert_array_equal(tifffile.imread(independent[1]["path"])[..., 0], 31000)
+                np.testing.assert_array_equal(tifffile.imread(products["ha_merged"]), signal)
+                self.assertEqual(tifffile.imread(products["ha_rgb"]).shape[:2], signal.shape)
+            pending = session.create_processing_request("export_run")
+            staged = session.run_processing_request(pending)
+            stage = Path(staged["staging_directory"])
+            self.assertTrue(stage.is_dir())
+            session.set_ha_state({**scene["meteorcraft_ui"]["ha"], "layers": []})
+            self.assertEqual(session.apply_processing_result(pending, staged)["state"], "stale")
+            self.assertFalse(stage.exists())
+        finally:
+            session.close()
 
     def test_untagged_rgb_and_rounded_height_scaling(self):
         from meteor_align.external_tiff import prepare_base

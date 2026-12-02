@@ -11,7 +11,7 @@ import cv2
 import numpy as np
 import tifffile
 
-from ..application.export import output_items
+from ..application.export import HA_OUTPUTS, group_delivery, output_items
 from ..application.manual import check_selection_signature
 from ..application.meteors import _valid_polygon, selection_parameters
 from ..application.panorama import signatures_current
@@ -99,6 +99,10 @@ class ExportBackend:
             _cancel(cancelled)
             done, total = (1, 100) if kind == "export_run" else (0, 0)
             progress(done, total, "正在核对正式导出输入与画布。")
+            if request.get("ha") and (request.get("ha_only") or any(
+                    request["export_settings"].get(k) for k in HA_OUTPUTS)):
+                from . import ha_delivery
+                return ha_delivery.run(self, request, progress, cancelled)
             if request.get("stitch_group"):
                 return self._stitch_group(request, progress, cancelled)
             report, project, dependencies = self._inspect(request, cancelled)
@@ -139,20 +143,11 @@ class ExportBackend:
         if kind == "export_preview":
             mode = request["view"]
             if mode == "base":
-                from meteor_align.display_color import display_pixels, is_linear_srgb
-                from meteor_align.image_input import normalize, validate_page
-                with tifffile.TiffFile(record["image"]) as tif:
-                    page = tif.pages[0]
-                    icc = page.tags.get(34675)
-                    if record.get("flavor") == "external":
-                        from meteor_align.external_tiff import preview_rgba
-                        from meteor_align.stitch_meteor_layer import display_meteor_pixels, meteor_profile
-                        base = preview_rgba(record["image"], page, cancelled)
-                        pixels = display_meteor_pixels(base, *meteor_profile(page, True))
-                    else:
-                        validate_page(page, True)
-                        base = normalize(page.asarray())
-                        pixels = display_pixels(base, is_linear_srgb(page), icc.value if icc else None)
+                from meteor_align.ha_adoption import effect_inputs, active_effect, base_preview
+                effect = active_effect(project)
+                if effect:
+                    deps.extend(effect_inputs(effect))
+                pixels = base_preview(record, effect, cancelled)
             elif mode in ("composite", "meteors"):
                 pixels = preview_composite(project, cancelled, layer_only=mode=="meteors")
                 deps.extend(row["binding"][1] for row in project["sources"] if row.get("binding") and
@@ -183,7 +178,8 @@ class ExportBackend:
             return _result(kind, "completed" if kind == "export_inspect" else "failed", report["message"], **values)
         from meteor_align.export_progress import ExportProgress
         folder = formal.export_pair(plan, options, parent, None, ExportProgress(progress),
-                                    cancelled, include_base=settings["include_base"], stage_only=True)
+                                    cancelled, include_base=settings["include_base"], stage_only=True,
+                                    **({"rendered_base": request["_rendered_base"]} if "_rendered_base" in request else {}))
         progress(99, 100, "正在核验并发布导出文件。")
         names = {"meteors": "流星透明层.tif", "composite": "流星合成图.tif", "base": "全景底图.tif"}
         files = [{**item, "filename": names[item["key"]], "signature": self.signature(folder / names[item["key"]])}
@@ -234,6 +230,9 @@ class ExportBackend:
             raise ValueError("共同底图或模型已变化，请重新选择。")
         minimum = [2, 2]
         project = {**snapshot, "sources": []}
+        from meteor_align.ha_adoption import effect_inputs, active_effect
+        if effect := active_effect(project):
+            deps.extend(effect_inputs(effect))
         mapper = self.meteors.astrometry.mapping_factory(project)
         review = request["review"]
         frames = mapping(review.get("frames")) if review.get("status") == "applied" else {}
@@ -359,7 +358,8 @@ class ExportBackend:
             opacity = np.zeros((height, width), np.float32)
         else:
             _, encoding = self.final.image_info(reference, allow_alpha=True)
-            base = self.meteors.pixels.read_pixels(reference)
+            from meteor_align.ha_adoption import enhance_reference_preview
+            base = enhance_reference_preview(self.meteors.pixels.read_pixels(reference), project, cancelled)
             alpha = (base[:, :, 3].astype(np.float32) / 65535 if base.shape[2] == 4
                      else np.ones(base.shape[:2], np.float32))
             opacity = cv2.resize(alpha, (width, height), interpolation=cv2.INTER_AREA)
@@ -522,7 +522,7 @@ class ExportBackend:
 
     def discard_group_stage(self, request, result):
         """Remove only this unpublished delivery while all verified files are intact."""
-        if not request.get("stitch_group") or not result.get("_files"):
+        if not group_delivery(request) or not result.get("_files"):
             return False
         try:
             parent = _delivery_parent(request, self.storage.persistent_path)
@@ -543,7 +543,7 @@ class ExportBackend:
     def publish(self, request, result):
         if request["export_settings"].get("route") != "B":
             raise ValueError("无法识别导出方式。")
-        if request.get("stitch_group"):
+        if group_delivery(request):
             parent = _delivery_parent(request, self.storage.persistent_path)
             ready = _contained_path(parent, result["staging_directory"], directory=True)
             if ready.parent != parent or not ready.name.startswith(".meteorcraft-ready-"):

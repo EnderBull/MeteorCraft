@@ -28,7 +28,8 @@ class ExportUiTests(unittest.TestCase):
         self.assertIn("高清不可用",self.page.canvas_tag.text())
         self.page.set_detail_error("")
         self.assertEqual(self.page.canvas_tag.text(),"已采用")
-        self.assertEqual(self.page.zoom_label.toolTip(),"")
+        self.assertEqual(self.page.image.toolTip(),"")
+        self.assertFalse(self.page.canvas_tag.isVisible())
         self.assertIs(self.page.image._pixmap,raster)
 
     @classmethod
@@ -100,7 +101,7 @@ class ExportUiTests(unittest.TestCase):
         self.page.image.setFocus()
         QTest.keyClick(self.page.image, Qt.Key_F)
         self.assertTrue(self.page.expanded)
-        QTest.keyClick(self.page.image, Qt.Key_F)
+        QTest.keyClick(self.page.image, Qt.Key_Escape)
         self.assertFalse(self.page.expanded)
         self.window.resize(720, 550)
         self.app.processEvents()

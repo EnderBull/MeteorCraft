@@ -167,7 +167,8 @@ class RelativeTools(QtCore.QObject):
                 source = actions.source_for(updated, key)
                 source["stitch_alignment"]["candidates"] = rows
                 signatures = {r[0]: r for r in [*deps, *source["binding"][1:]]}
-                actions.apply(self.session, captured, updated, signatures)
+                with self.session.edit():
+                    actions.apply(self.session, captured, updated, signatures)
                 captured = actions.capture(self.session)
                 self.controller._refresh()
 

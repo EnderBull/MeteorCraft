@@ -102,6 +102,25 @@ class ProjectPackageTests(unittest.TestCase):
         report = json.loads((Path(row["output"]) / "report.json").read_text(encoding="utf-8"))
         self.assertEqual(report["preview"], stamps[0])
 
+    def test_open_legacy_ha_only_package_binds_only_the_original_external_tiff(self):
+        self.session.create("旧版", self.folder)
+        base = self.folder / "外部全景.tif"
+        pixels = np.zeros((12, 20, 3), np.uint16)
+        tifffile.imwrite(base, pixels, photometric="rgb")
+        draft = {"kind": "external", "path": str(base), "signature": signature(base)[1:]}
+        self.session.set_ha_state({"base": draft, "layers": [], "settings": {"strength": 37}})
+        self.session.save()
+        package = self.session.path
+        self.session.close()
+        self.session.open(package)
+        self.assertEqual(self.session.project["meteorcraft_ui"]["selected_reference"]["image"], str(base))
+        self.assertEqual(ha.shared_state(self.session.project)["base"], draft)
+        self.session.close()
+        tifffile.imwrite(base, pixels[:6], photometric="rgb")
+        self.session.open(package)
+        self.assertFalse(self.session.project.get("reference"))
+        self.assertIsNone(ha.shared_state(self.session.project)["base"])
+
     def test_move_rename_and_save_as_preserve_all_adopted_assets(self):
         self.populate()
         original_binding = ha.project_signature(ha.adopted_record(self.session.project))
@@ -146,6 +165,45 @@ class ProjectPackageTests(unittest.TestCase):
         self.assert_assets()
         assert_ha_binding()
         self.assertEqual(list(moved.parent.glob("*_files")), [])
+
+    def test_adopted_ha_gain_moves_with_package_and_originals_stay_external(self):
+        from meteor_align.ha_adoption import active_effect, reference_binding
+        self.populate()
+        native = self.folder / "emission.tif"
+        tifffile.imwrite(native, np.full((6, 8), 35000, np.uint16))
+        scan = self.session.scan_materials([native], allow_ha=True)
+        self.session.apply_material_import(scan, "ha", self.session.material_token)
+        folder = self.session.files_dir / "ha-adopted"
+        folder.mkdir()
+        gain = folder / "gain.tif"
+        tifffile.imwrite(gain, np.full((6, 8), 20000, np.uint16))
+        from PIL import Image
+        preview = folder / "gain.png"
+        Image.fromarray(np.full((6, 8, 3), 103, np.uint8)).save(preview)
+        target = self.session.project["meteorcraft_ui"]["selected_reference"]
+        self.session.set_ha_adoption(dict(reference=reference_binding(target), plane=signature(gain),
+                                          preview=signature(preview), grid=[1., [0., 0.]], size=[8, 6], draft="fixture"))
+        self.session.save()
+        self.session.save_as(self.folder / "复制.mcproj")
+        path = self.session.path
+        self.session.close()
+        dest = self.folder / "移动.mcproj"
+        path.rename(dest)
+        self.session.open(dest)
+        restored = self.session.project
+        effect = active_effect(restored)
+        self.assertEqual(Path(effect["plane"][0]).parent, self.session.files_dir / "ha-adopted")
+        self.assertTrue(np.all(tifffile.imread(effect["plane"][0]) == 20000))
+        self.assertEqual(signature(effect["preview"][0]), effect["preview"])
+        with Image.open(effect["preview"][0]) as reopened_preview:
+            self.assertTrue(np.all(np.asarray(reopened_preview) == 103))
+        self.assertEqual(restored["meteorcraft_ui"]["ha"]["layers"][0]["path"], str(native))
+        np.testing.assert_array_equal(target_sky.load_mask(restored), self.matte)
+        with ZipFile(dest) as archive:
+            self.assertIn("files/ha-adopted/gain.tif", archive.namelist())
+            self.assertFalse(any(n.endswith(native.name) for n in archive.namelist()))
+        self.session.set_ha_adoption(None)
+        self.assertIsNone(active_effect(self.session.project))
 
     def test_stale_ha_registrations_remain_stale_on_reopen(self):
         self.populate()

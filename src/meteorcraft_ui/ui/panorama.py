@@ -1,9 +1,9 @@
 """Shared viewer widgets for TIFF references and meteor processing."""
 
-from PyQt5.QtCore import QRectF, Qt, pyqtSignal
-from PyQt5.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen, QPixmap
+from PyQt5.QtCore import QEvent, QRectF, Qt, pyqtSignal
+from PyQt5.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen, QPixmap, QTransform
 from PyQt5.QtWidgets import (
-    QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel,
+    QFrame, QGraphicsDropShadowEffect, QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel,
     QPushButton, QSizePolicy, QVBoxLayout, QWidget,
 )
 
@@ -19,7 +19,7 @@ class ImageView(QGraphicsView):
     compare_toggled = pyqtSignal(bool)
     direction_dragged = pyqtSignal(float, float)
 
-    def __init__(self, selectable=False, *, viewport_checker=False):
+    def __init__(self, selectable=False, *, viewport_checker=True):
         super().__init__()
         self.setObjectName("panoramaImage")
         self.setScene(QGraphicsScene(self))
@@ -79,7 +79,7 @@ class ImageView(QGraphicsView):
             self.zoom_changed.emit(0)
 
     def drawBackground(self, painter, rect):
-        if self._viewport_checker and self._pixmap is not None:
+        if self._viewport_checker:
             painter.save()
             painter.resetTransform()
             painter.fillRect(self.viewport().rect(), self._checker)
@@ -306,6 +306,97 @@ class ImageView(QGraphicsView):
             if rect.contains(point):
                 self.point_selected.emit(*(max(0., min(1., (v-.5)/max(1., length-1)))
                                            for v, length in ((point.x(),rect.width()),(point.y(),rect.height()))))
+
+
+class PreviewImageView(ImageView):
+    """Express zoom relative to the source pixels of a reduced preview."""
+    def __init__(self, *args, **kwargs):
+        self._source_size = ()
+        super().__init__(*args, **kwargs)
+
+    def _preview_scale(self):
+        if self._pixmap is None or not self._source_size:
+            return 1
+        return self._pixmap.boundingRect().width() / self._source_size[0]
+
+    def original_pixels(self):
+        if self._pixmap is None:
+            return
+        self._fit = False
+        self._changing_view = True
+        try:
+            ratio = self.devicePixelRatioF()
+            size = self._source_size
+            rect = self._pixmap.boundingRect()
+            sx = size[0] / rect.width() if size else 1
+            sy = size[1] / rect.height() if size else 1
+            self.setTransform(QTransform.fromScale(sx / ratio, sy / ratio))
+            self._scrollbars(fit=False)
+            self._show_zoom()
+        finally:
+            self._changing_view = False
+        self.view_changed.emit()
+
+    def zoom(self, factor):
+        if self._pixmap is None:
+            return
+        scale = self.transform().m11() * self.devicePixelRatioF() * self._preview_scale()
+        if .001 <= scale * factor <= 8:
+            self._fit = False
+            self._changing_view = True
+            try:
+                self.scale(factor, factor)
+                self._scrollbars(fit=False)
+                self._show_zoom()
+            finally:
+                self._changing_view = False
+            self.view_changed.emit()
+
+    def _show_zoom(self):
+        self.zoom_changed.emit(round(
+            self.transform().m11() * self.devicePixelRatioF() * self._preview_scale() * 100,
+        ))
+
+
+class CanvasZoomBar(QFrame):
+    """Floating controls shared by the inspection canvases."""
+    def __init__(self, image, layers):
+        super().__init__()
+        self.setObjectName("meteorZoomBar")
+        self.setFixedHeight(TOKENS["control_md"])
+        shadow = QGraphicsDropShadowEffect(self)
+        shadow.setBlurRadius(12)
+        shadow.setOffset(0, 3)
+        shadow.setColor(QColor(TOKENS["float_shadow"]))
+        self.setGraphicsEffect(shadow)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(6, 0, 6, 0)
+        row.setSpacing(6)
+        self.fit = PanoramaCanvas._button("适应", image.fit_image)
+        self.fit.setToolTip("适应窗口（0）")
+        self.pixels = PanoramaCanvas._button("100%", image.original_pixels)
+        self.pixels.setMinimumWidth(self.pixels.fontMetrics().horizontalAdvance("100%") + 20)
+        self.pixels.setToolTip("按原像素比例查看预览（1）")
+        self.minus = PanoramaCanvas._button("−", lambda: image.zoom(1 / 1.2))
+        self.plus = PanoramaCanvas._button("＋", lambda: image.zoom(1.2))
+        self.scale = label("—", "numeric")
+        image.zoom_changed.connect(self._show_scale)
+        for control in (self.fit, self.pixels, self.minus, self.scale, self.plus):
+            row.addWidget(control)
+        floating = QVBoxLayout()
+        floating.setContentsMargins(0, 0, 0, 8)
+        floating.addStretch()
+        floating.addWidget(self, 0, Qt.AlignHCenter)
+        layers.addLayout(floating, 0, 0)
+        self.raise_()
+
+    def _show_scale(self, value):
+        self.scale.setText(f"{value}%" if value else "—")
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.PaletteChange and self.graphicsEffect():
+            self.graphicsEffect().setColor(QColor(TOKENS["float_shadow"]))
 
 
 class PanoramaCanvas(QWidget):

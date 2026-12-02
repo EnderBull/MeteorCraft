@@ -74,6 +74,30 @@ class LifecycleTests(unittest.TestCase):
                 box.reject()
         QtCore.QTimer.singleShot(0, answer)
 
+    def test_ha_without_base_navigates_to_panorama(self):
+        self.session.create("底图导航", self.folder)
+        self.controller._refresh()
+        self.window._navigate("ha")
+        page = self.window._ha
+        self.assertFalse(hasattr(page, "change_base_button"))
+        self.assertFalse(page.base_label.isVisible())
+        self.assertFalse(page.image.isVisible())
+        self.assertFalse(page.skip_button.isVisible())
+        self.assertFalse(page.adopt_button.isVisible())
+        hint = "请先在全景底图页生成底图或导入外部全景 TIFF。"
+        for caption, role in ((page.canvas_hint, "muted"), (page.panorama_hint, "caption")):
+            self.assertTrue(caption.isVisible())
+            self.assertEqual(caption.text(), hint)
+            self.assertEqual(caption.property("role"), role)
+        for button, role in ((page.go_panorama, "subtle"), (page.panorama_button, "primary")):
+            with self.subTest(role=role):
+                self.window._navigate("ha")
+                self.assertTrue(button.isVisible())
+                self.assertEqual(button.text(), "前往全景底图")
+                self.assertEqual(button.property("role"), role)
+                button.click()
+                self.assertEqual(self.window.current_page, "panorama")
+
     def test_create_save_return_and_reopen(self):
         self.window.grab().save(str(self.cache / "home-1280.png"))
         path = self._create()
@@ -105,6 +129,38 @@ class LifecycleTests(unittest.TestCase):
         self.assertTrue(self.controller.open_project(path))
         self.assertEqual(self.window.current_page, "settings")
         self.window.grab().save(str(self.cache / "workspace-1280.png"))
+
+    def test_default_first_save_then_header_copy(self):
+        (self.folder / "Pictures").mkdir()
+        with patch.object(Path, "home", return_value=self.folder):
+            def submit():
+                dialog = QtWidgets.QApplication.activeModalWidget()
+                dialog.create_requested.emit(dialog.name_edit.text(), dialog.directory_edit.text())
+            QtCore.QTimer.singleShot(0, submit)
+            self.controller.new_project()
+        destination = self.folder / "自定名称.mcproj"
+        with patch.object(QtWidgets.QFileDialog, "getSaveFileName", return_value=(str(destination), "")) as choose:
+            self.window.save_requested.emit()
+            deadline = time.monotonic() + 5
+            while self.controller.recovery.running:
+                self.assertLess(time.monotonic(), deadline)
+                self.app.processEvents()
+            self.window.save_requested.emit()
+            choose.assert_called_once()
+        self.assertEqual(self.session.path, destination)
+        self.assertEqual(read_project(destination)["name"], destination.stem)
+        other = self.folder / "另一份.mcproj"
+        with patch.object(QtWidgets.QFileDialog, "getSaveFileName", return_value=(str(other), "")):
+            self.window.save_as_button.click()
+            deadline = time.monotonic() + 5
+            while self.controller.recovery.running:
+                self.assertLess(time.monotonic(), deadline)
+                self.app.processEvents()
+        self.assertEqual(self.session.path, other)
+        self.assertFalse(self.session.dirty)
+        self.session.close()
+        self.session.open(other)
+        self.assertEqual(self.session.name, other.stem)
 
     def test_cancel_and_failed_save_keep_project(self):
         path = self._create()

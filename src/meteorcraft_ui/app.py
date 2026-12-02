@@ -7,7 +7,7 @@ import sys
 
 from PyQt5 import QtCore, QtGui, QtWidgets
 
-from .application.ha import adopted_record
+from .application.ha import adopted_record, shared_state
 from .application.session import ProjectError, ProjectSession
 from .application.material_tasks import MaterialPreviewThread, MaterialScanThread
 from .ui.dialogs import NewProjectDialog, UnsavedChangesDialog
@@ -32,6 +32,7 @@ class ProjectController(QtCore.QObject):
         super().__init__(window)
         self.session = session
         self.window = window
+        self._first_save = None
         self._busy = False
         self._import_thread = None
         self._preview_thread = None
@@ -42,10 +43,16 @@ class ProjectController(QtCore.QObject):
         window.open_requested.connect(self.choose_project)
         window.save_requested.connect(self.save)
         window.save_as_requested.connect(self.choose_save_as)
+        window.history_requested.connect(self.history_step)
         window.remove_materials_requested.connect(self.remove_material_selection)
         window.relink_material_requested.connect(self.relink_material_selection)
         window.home_requested.connect(self.return_home)
         window.page_requested.connect(self.page_changed)
+        window._ha.adoption_requested.connect(self._apply_ha)
+        window._ha.panorama_requested.connect(lambda: window._navigate("panorama"))
+        window._ha.export_requested.connect(lambda: window._navigate("export"))
+        window._ha.skip_requested.connect(lambda: window._navigate("meteors"))
+        window._ha.import_requested.connect(lambda paths: self.import_materials(paths, "ha"))
         window._ha.state_changed.connect(self._save_ha_state)
         window.import_materials_requested.connect(self.choose_materials)
         window.import_material_files_requested.connect(self.import_materials)
@@ -54,8 +61,9 @@ class ProjectController(QtCore.QObject):
         window.material_usage_requested.connect(self.set_material_usage)
         window.material_preview_requested.connect(self.request_material_preview)
         self.processing = ProcessingController(self)
+        window._ha.busy_changed.connect(self._ha_busy_changed)
         self.reference_actions = install_reference_actions(self)
-        install_reference_calibration(self)
+        self._refresh_reference_calibration = install_reference_calibration(self)
         self.relative_tools = install_relative_tools(self)
         self.window._materials.manage_menu.addAction("查看上次导入报告…", self.show_last_import_report)
         empty = self.window._materials.empty
@@ -91,11 +99,47 @@ class ProjectController(QtCore.QObject):
     def busy(self, value: bool):
         self._busy = value
         self.window._ha.setEnabled(not value)
+        self.window._ha.inspector.setEnabled(not value)
+        self._refresh_history()
+
+    def _refresh_history(self):
+        self.window.set_history_state(self.session.can_undo and not self._busy,
+                                      self.session.can_redo and not self._busy)
+
+    def _ha_busy_changed(self, busy):
+        if not busy:
+            self.processing.flush_pending()
+
+    def history_step(self, redo=False):
+        if (self.busy or self.tasks.running or self.recovery.running or self.meteors.running
+                or self.exports.pending or self.reference_actions.sky_masks.worker
+                or self.window._meteors.block_manual_draft()):
+            return
+        try:
+            if self.session.history_step(redo=redo):
+                self._refresh()
+        except (ValueError, ProjectError) as error:
+            self.window.show_error(str(error))
+
+    def _apply_ha(self, effect):
+        try:
+            self.session.set_ha_adoption(effect)
+        except (ValueError, OSError, ProjectError) as error:
+            self.window.show_error(str(error))
+            return
+        self._refresh()
+        if effect:
+            self.window._navigate("meteors")
 
     def _save_ha_state(self, state):
         if self.session.path:
-            self.session.set_ha_state(state)
+            if self.session.set_ha_state(state):
+                project = self.session.project
+                self.window.set_materials(project)
+                self.stitching.refresh(project)
+            self.exports.refresh()
             self.window.set_save_state(self.session.dirty)
+            self._refresh_history()
 
     def _refresh(self) -> None:
         if self.session.path is None:
@@ -122,12 +166,16 @@ class ProjectController(QtCore.QObject):
             from meteor_align.target_sky import matches
             if matches(project):
                 stitch["_sky_mask"] = metadata["target_sky_mask"]
-        self.window._ha.set_context(self.session.path, metadata.get("ha") or {}, stitch, files_dir=self.session.files_dir)
+        self.window._ha.set_context(self.session.path, shared_state(project), stitch, files_dir=self.session.files_dir)
+        target = metadata.get("selected_reference")
+        self.window._ha.set_adoption_context(target, metadata.get("ha_adoption"))
         self.stitching.refresh(project)
         self.meteors.refresh(project)
         self.exports.refresh()
         self.tasks.bind()
         self.reference_actions.refresh()
+        self._refresh_reference_calibration()
+        self._refresh_history()
 
     def _may_leave(self) -> bool:
         if self.window._meteors.block_manual_draft():
@@ -167,8 +215,8 @@ class ProjectController(QtCore.QObject):
         if self.busy or self.session.path is None:
             return
         paths, _ = QtWidgets.QFileDialog.getOpenFileNames(
-            self.window, "导入底图照片" if purpose == "base" else "导入流星照片",
-            str(self.session.path.parent), "RGB TIFF 照片 (*.tif *.tiff)",
+            self.window, {"base": "导入底图照片", "ha": "导入 Hα 照片", "meteor": "导入流星照片"}[purpose],
+            str(self.session.path.parent), "TIFF 照片 (*.tif *.tiff)",
         )
         if paths:
             self.import_materials(paths, purpose)
@@ -176,8 +224,8 @@ class ProjectController(QtCore.QObject):
     def import_materials(self, paths, purpose: str) -> bool:
         if self.busy or self.session.path is None or not paths:
             return False
-        if purpose not in ("base", "meteor"):
-            self.window.show_error("请选择底图或流星用途。")
+        if purpose not in ("base", "ha", "meteor"):
+            self.window.show_error("请选择素材用途。")
             return False
         try:
             self.tasks.begin("import")
@@ -372,14 +420,14 @@ class ProjectController(QtCore.QObject):
         if self.busy or self.session.path is None:
             return
         source_ids = page.selected_material_ids()
-        if not source_ids or page._purpose not in ("base", "meteor"):
+        if not source_ids or page._purpose not in ("base", "ha", "meteor"):
             return
         purpose = page._purpose
         entries = {item.source_id: item.name for item in page.model.rows}
         listing = "\n".join(entries[item] for item in source_ids[:10])
         if len(source_ids) > 10:
             listing += f"\n……共 {len(source_ids)} 张"
-        scope = "底图照片" if purpose == "base" else "流星照片"
+        scope = {"base": "底图照片", "ha": "Hα 照片", "meteor": "流星照片"}[purpose]
         answer = QtWidgets.QMessageBox.question(
             self.window, "移出所选素材",
             f"从{scope}中移出所选 {len(source_ids)} 张照片？\n\n{listing}\n\n"
@@ -402,7 +450,7 @@ class ProjectController(QtCore.QObject):
         material = next(item for item in page.model.rows if item.source_id == ids[0])
         target, _ = QtWidgets.QFileDialog.getOpenFileName(
             self.window, "选择移动后的原照片", str(Path(material.path).parent),
-            "RGB TIFF 照片 (*.tif *.tiff)",
+            "TIFF 照片 (*.tif *.tiff)",
         )
         if not target:
             return
@@ -439,6 +487,7 @@ class ProjectController(QtCore.QObject):
             if error:
                 self.window.show_error(f"无法另存项目：{error}")
                 return
+            self._first_save = None
             self._refresh()
             self.window.set_save_state(False, datetime.now().strftime("%H:%M"))
             self.recovery.retire(retirement)
@@ -492,6 +541,7 @@ class ProjectController(QtCore.QObject):
         def create(name: str, directory: str) -> None:
             try:
                 self.session.create(name, directory)
+                self._first_save = (self.session.path if name == "未命名项目" and Path(directory) == Path(folder) else None)
             except ProjectError as error:
                 dialog.set_error(str(error))
                 return
@@ -522,6 +572,7 @@ class ProjectController(QtCore.QObject):
         QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
         try:
             self.session.open(path)
+            self._first_save = None
         except ProjectError as error:
             self.window.show_error(f"无法打开项目：{error}")
             return False
@@ -544,7 +595,21 @@ class ProjectController(QtCore.QObject):
             self.window.show_error("当前工程任务仍在运行，暂不能保存。")
             return False
         try:
-            self.session.save()
+            if self._first_save == self.session.path:
+                target, _ = QtWidgets.QFileDialog.getSaveFileName(
+                    self.window, "保存项目", str(self.session.path), "MeteorCraft 工程 (*.mcproj)",
+                    options=QtWidgets.QFileDialog.DontConfirmOverwrite)
+                if not target:
+                    return False
+                from .application.project_package import package_path
+                if package_path(Path(target)).resolve() != self.session.path:
+                    self.recovery.retire(self.session.save_as(target))
+                    self._refresh()
+                else:
+                    self.session.save()
+                self._first_save = None
+            else:
+                self.session.save()
         except ProjectError as error:
             self.window.show_error(f"保存失败：{error}")
             return False
@@ -583,6 +648,7 @@ class ProjectController(QtCore.QObject):
             self.meteors.detail.stop()
             self.meteors.dialog_detail.stop()
         self.stitching.detail.stop()
+        self.window._ha.detail.stop()
         self._thumbnail_timer.stop()
         self._close_import_report()
         self.session.close()

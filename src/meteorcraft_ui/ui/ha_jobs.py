@@ -7,18 +7,13 @@ import cv2
 import numpy as np
 from PyQt5.QtCore import QThread, pyqtSignal
 from ..application.ha import project_signature
-
-
-def file_signature(path):
-    try:
-        stat = Path(path).stat()
-        return [stat.st_size, stat.st_mtime_ns]
-    except (OSError, ValueError):
-        return None
+from ..backend.ha_output import (_composition_options, _sampling_model, check_source, compose,
+                                 export_layers, file_signature, resolve_base)
 
 
 class HaJob(QThread):
-    progress = pyqtSignal(str)
+    progress = pyqtSignal(str, int, int)
+    provisional = pyqtSignal(object)
 
     def __init__(self, parent, operation, files_dir=None):
         super().__init__(parent)
@@ -28,11 +23,14 @@ class HaJob(QThread):
         self.result = None
         self.error = ""
 
+    def report(self, message, done=0, total=0):
+        self.progress.emit(message, done, total)
+
     def run(self):
         from meteor_align.ha_image import scratch_directory
         token = scratch_directory.set(self.scratch_dir if self.scratch_dir and self.scratch_dir.is_dir() else None)
         try:
-            self.result = self.operation(self.cancel.is_set, self.progress.emit)
+            self.result = self.operation(self.cancel.is_set, self.report)
         except InterruptedError:
             self.cancel.set()
         except Exception as error:
@@ -41,29 +39,11 @@ class HaJob(QThread):
             scratch_directory.reset(token)
 
 
-def resolve_base(base, record, files_dir, cancelled, report):
-    if base["kind"] == "project":
-        if not record or base["signature"] != project_signature(record):
-            raise ValueError("采用的工程全景已经变化，请重新选定。")
-        from meteor_align.ha_reference import project_base
-
-        return Path(project_base(record, files_dir, cancelled=cancelled, progress=report))
-    path = Path(base["path"])
-    if not base["signature"] or file_signature(path) != base["signature"]:
-        raise ValueError("外部底图已移动或修改，请重新选择。")
-    return path
-
-
-def check_source(layer):
-    if not layer["signature"] or file_signature(layer["path"]) != layer["signature"]:
-        raise ValueError("Hα 文件已移动或修改，请重新加入。")
-
-
 def signatures_current(observed):
     return all(file_signature(path) == signature for path, signature in observed)
 
 
-def register_layers(base_path, record, layers, cancelled, report, *, expected_base=None):
+def register_layers(base_path, record, layers, cancelled, report, *, expected_base=None, settings=None, provisional=None):
     from meteor_align import ha_image, ha_registration
 
     signature = expected_base if expected_base is not None else file_signature(base_path)
@@ -73,7 +53,9 @@ def register_layers(base_path, record, layers, cancelled, report, *, expected_ba
             raise ValueError("配准期间固定底图已变化，请重新选择底图后再处理。")
 
     check_base()
-    size = ha_image.base_size(base_path)
+    from meteor_align import ha_panorama
+    panorama = ha_panorama.Panorama(record, cancelled) if record else None
+    size = panorama.native if panorama else ha_image.base_size(base_path)
     target = None
     target_error = None
     updates = []
@@ -82,7 +64,7 @@ def register_layers(base_path, record, layers, cancelled, report, *, expected_ba
             break
         check_base()
         source = layer["path"]
-        report(f"正在处理 {Path(source).name}（{len(updates) + 1}/{len(layers)}）")
+        report(f"正在处理 {Path(source).name}（{len(updates) + 1}/{len(layers)}）", len(updates), len(layers))
         update = {"path": source, "model": None, "coverage": None, "metrics": None,
                   "output": None, "export_error": ""}
         try:
@@ -91,6 +73,23 @@ def register_layers(base_path, record, layers, cancelled, report, *, expected_ba
                 if ha_image.ha_size(source) != size:
                     raise ValueError("已配准素材的像素尺寸必须与固定底图完全一致。")
                 model, metrics = {"kind": "identity"}, {}
+            elif panorama:
+                model, metrics, seeds = ha_panorama.coarse(panorama, layer, layer.get("pairs") or None)
+                if provisional is not None and settings is not None:
+                    from meteor_align.ha_recipe import make_recipe, sampling
+                    recipe = make_recipe(panorama, [{**layer, "model": model}], settings)
+                    with sampling(recipe, cancelled) as sampler:
+                        pixels = sampler.views()["composite"]
+                    provisional((pixels, size, source))
+                report("正在从原片复核独立星点 · " + Path(source).name, len(updates), len(layers))
+                if model["kind"] != "local_warp":
+                    try:
+                        model, metrics = ha_panorama.refine(panorama, layer, model, seeds)
+                    except ValueError:
+                        if not layer.get("pairs"):
+                            raise
+                        model, metrics = ha_panorama.manual_fine(panorama, layer, model, layer["pairs"])
+                panorama.renderer(size)  # Even manual correspondence needs a reproducible seam.
             else:
                 if target is None and target_error is None:
                     try:
@@ -101,9 +100,9 @@ def register_layers(base_path, record, layers, cancelled, report, *, expected_ba
                         target_error = str(error) or type(error).__name__
                 if target_error:
                     raise ValueError(target_error)
-                model, metrics = ha_registration.register(source, target, cancelled=cancelled, pairs=layer.get("pairs"))
+                model, metrics = ha_registration.register(source, target, cancelled=cancelled, pairs=layer.get("pairs") or None)
             coverage = ha_image.coverage_info(base_path, source, None if layer["mode"] == "identity" else model,
-                                              inverse_map=ha_registration.inverse_map, cancelled=cancelled)
+                                              inverse_map=ha_registration.inverse_map, cancelled=cancelled, canvas_size=size)
             if not coverage.get("ratio"):
                 raise ValueError("配准结果在底图内没有有效覆盖。")
             coverage.update(center=list(coverage["center"]), bbox=list(coverage["bbox"]))
@@ -119,6 +118,28 @@ def register_layers(base_path, record, layers, cancelled, report, *, expected_ba
         updates.append(update)
     check_base()
     return size, updates
+
+
+def raw_preview(layer, cancelled):
+    from meteor_align import ha_image
+
+    check_source(layer)
+    with ha_image._open(layer["path"], "ha") as (pixels, page):
+        if cancelled():
+            raise InterruptedError()
+        if pixels.ndim == 3 and pixels.shape[2] >= 3:
+            image = ha_image._display(pixels[..., :3], page)
+        else:
+            gray = ha_image._channel(pixels)
+            image = (gray >> 8).astype(np.uint8) if gray.dtype.itemsize == 2 else gray.copy()
+        alpha = ha_image._alpha(pixels)
+        if alpha is not None:
+            if image.ndim == 2:
+                image = np.repeat(image[..., None], 3, axis=2)
+            opacity = (alpha >> 8).astype(np.uint8) if alpha.dtype.itemsize == 2 else alpha
+            image = np.dstack((image, opacity))
+    check_source(layer)
+    return image
 
 
 def manual_images(base_path, layer, cancelled):
@@ -169,80 +190,64 @@ def manual_region(base_path, layer, kind, center, cancelled):
     return image, (left, top, right, bottom)
 
 
-def _next_output(directory, stem):
-    path = directory / f"{stem}.tif"
-    suffix = 2
-    while path.exists():
-        path = directory / f"{stem}_{suffix}.tif"
-        suffix += 1
-    return path
-
-
-def _sampling_model(layer):
-    return None if layer["mode"] == "identity" else layer["model"]
-
-
-def export_layers(base_path, layers, directory, cancelled, report):
-    from meteor_align import ha_image, ha_registration
-
-    updates = []
-    for index, layer in enumerate(layers, 1):
-        if cancelled():
-            break
-        source = Path(layer["path"])
-        report(f"正在输出 {source.name}（{index}/{len(layers)}）")
-        try:
-            check_source(layer)
-            destination = _next_output(directory, source.stem + "_Ha_对齐")
-            path = ha_image.export_aligned(base_path, source, _sampling_model(layer), destination,
-                                           inverse_map=ha_registration.inverse_map, cancelled=cancelled)
-            updates.append({"path": str(source), "output": str(path), "export_error": ""})
-        except InterruptedError:
-            break
-        except Exception as error:
-            if cancelled():
-                break
-            updates.append({"path": str(source), "export_error": str(error) or type(error).__name__})
-    return updates
-
-
-def _composition_options(base_path, layers, settings, record, cancelled):
-    from meteor_align import ha_registration
-
-    pairs = [(layer["path"], _sampling_model(layer)) for layer in layers]
-    mask = settings.get("mask_path")
-    if pairs and settings.get("project_mask"):
-        if not record or not record.get("_sky_mask"):
-            raise ValueError("工程天空遮罩已变化或不可用，请在工程中更新遮罩或调整叠加设置。")
-        from meteor_align.ha_reference import project_mask
-
-        mask = project_mask(record, base_path, cancelled)
-    options = {"strength": settings["strength"] / 100, "star_protection": settings["protection"] / 100,
-               "region": settings.get("region"), "mask_path": mask,
-               "suppress_background": settings["suppress_background"],
-               "background_samples": [layer.get("background_samples", []) for layer in layers],
-               "overlap": settings["overlap"], "inverse_map": ha_registration.inverse_map,
-               "cancelled": cancelled}
-    return pairs, options
-
-
-def compose(base_path, layers, settings, cancelled, directory=None, *, record=None, view="composite"):
+def adopt_effect(base_path, layers, settings, record, binding, files_dir, draft, cancelled):
+    from uuid import uuid4
     from meteor_align import ha_image
+    from meteor_align.project import signature
 
-    if directory is None and view == "base":
-        image = ha_image.preview_composite(base_path, [], max_size=1600, cancelled=cancelled, view="base")
-        return image, ha_image.base_size(base_path)
+    folder = Path(files_dir) / "ha-adopted"
+    if folder.resolve() != folder:
+        raise ValueError("工程 Hα 目录不可用。")
+    folder.mkdir(exist_ok=True)
     for layer in layers:
         check_source(layer)
+    if record:
+        from meteor_align.ha_panorama import Panorama
+        from meteor_align.ha_recipe import make_recipe, sampling
+        from PIL import Image
+        ref = Panorama(record, cancelled, files_dir)
+        ref.renderer(ref.native)
+        effect = make_recipe(ref, layers, settings)
+        preview = folder / (uuid4().hex + ".png")
+        owner = preview.with_suffix(".npz")
+        try:
+            if not record.get("preview_ownership"):
+                owner.write_bytes(ref.seams.serialize(ref.composition, ref.path.read_bytes()))
+                effect["panorama"]["preview_ownership"] = signature(owner)
+            effect.update(reference=binding, draft=draft)
+            with sampling(effect, cancelled) as sampler:
+                Image.fromarray(sampler.views()["composite"]).save(preview)
+            effect["preview"] = signature(preview)
+            return effect
+        except Exception:
+            owner.unlink(missing_ok=True)
+            preview.unlink(missing_ok=True)
+            raise
     pairs, options = _composition_options(base_path, layers, settings, record, cancelled)
-    if directory is None:
-        image = ha_image.preview_composite(base_path, pairs, max_size=1600, view=view, **options)
-        return image, ha_image.base_size(base_path)
-    title = Path(record["_project_path"]).stem if record else base_path.stem
-    return ha_image.export_composite(base_path, pairs, _next_output(directory, title + "_Ha_合成"), **options)
+    size = ha_image.base_size(base_path)
+    pitch, offset = 1., (0., 0.)
+    plane = folder / (uuid4().hex + ".tif")
+    ha_image.export_composite(base_path, pairs, plane, gain_only=True, **options)
+    from PIL import Image
+    from meteor_align.ha_adoption import base_preview
+    preview = plane.with_suffix(".png")
+    try:
+        effect = dict(plane=signature(plane), reference=binding, size=list(size),
+                      grid=[float(pitch), list(map(float, offset))], draft=draft)
+        display_record = {**binding, "image": binding["image_signature"][0]}
+        pixels = base_preview(display_record, effect, cancelled)
+        if cancelled():
+            raise InterruptedError()
+        Image.fromarray(pixels).save(preview)
+        effect["preview"] = signature(preview)
+    except Exception:
+        plane.unlink(missing_ok=True)
+        preview.unlink(missing_ok=True)
+        raise
+    return effect
 
 
-def render_preview(base_path, layers, settings, cancelled, *, record=None, small_only=False):
+def render_preview(base_path, layers, settings, cancelled, *, record=None, small_only=False, want_detail=False):
     from meteor_align import ha_image
 
     # The adopted panorama and its native TIFF are separate files.
@@ -259,7 +264,20 @@ def render_preview(base_path, layers, settings, cancelled, *, record=None, small
 
     layer_inputs = {layer["path"]: file_signature(layer["path"]) for layer in layers}
     active = [layer for layer in layers if layer_inputs[layer["path"]] == layer["signature"]]
-    if active:
+    if record:
+        from meteor_align.ha_panorama import Panorama
+        from meteor_align.ha_recipe import dependencies, make_recipe, sampling
+        from meteor_align.ha_adoption import base_preview
+        ref = Panorama(record, cancelled)
+        if active:
+            recipe = make_recipe(ref, active, settings)
+            with sampling(recipe, cancelled) as sampler:
+                images = sampler.views()
+            layer_inputs.update({p: [n, t] for p,n,t in dependencies(recipe)})
+        else:
+            images = {"base": base_preview(record, None, cancelled)}
+        size = ref.native
+    elif active:
         from meteor_align.sky_segment import MODEL
         layer_inputs[str(MODEL)] = file_signature(MODEL)
         pairs, options = _composition_options(base_path, active, settings, record, cancelled)
@@ -271,12 +289,23 @@ def render_preview(base_path, layers, settings, cancelled, *, record=None, small
         images = {"base": ha_image.preview_composite(base_path, [], max_size=1600, cancelled=cancelled, view="base")}
     if not signatures_current(base_inputs.items()) or not signatures_current(layer_inputs.items()):
         raise ValueError("生成预览期间有文件发生变化，请更新预览。")
-    return images, size, tuple(base_inputs.items()), tuple({**layer_inputs, **base_inputs}.items())
+    result = images, size, tuple(base_inputs.items()), tuple({**layer_inputs, **base_inputs}.items())
+    if record and want_detail and active:
+        from meteor_align.ha_panorama import DetailSource
+        return (*result, DetailSource(ref, recipe))
+    return result
 
 
-def blink_images(base_path, layer, center, cancelled):
+def blink_images(base_path, layer, center, cancelled, *, record=None):
     from meteor_align import ha_image, ha_registration
 
     check_source(layer)
+    from meteor_align.ha_panorama import Panorama
+    panorama = Panorama(record, cancelled) if record else None
     return ha_image.preview_blink(base_path, layer["path"], _sampling_model(layer), center=center,
-                                  inverse_map=ha_registration.inverse_map, cancelled=cancelled)
+                                  inverse_map=ha_registration.inverse_map, cancelled=cancelled, panorama=panorama)
+
+
+def native_size(record, cancelled):
+    from meteor_align.ha_panorama import Panorama
+    return Panorama(record, cancelled).native

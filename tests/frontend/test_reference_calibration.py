@@ -142,10 +142,11 @@ class ReferenceCalibrationTests(unittest.TestCase):
         app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
         window = MainWindow()
         controller = ProjectController(self.session, window)
-        menu = controller.reference_actions.menu
-        menu.aboutToShow.emit()
-        action = next(action for action in menu.actions() if action.text() == "自动定位外部共同底图…")
-        self.assertTrue(action.isEnabled())
+        controller._refresh()
+        window._navigate("panorama")
+        button = window._panorama.calibrate_reference
+        self.assertFalse(button.isHidden())
+        self.assertTrue(button.isEnabled())
 
         observations = []
 
@@ -156,7 +157,7 @@ class ReferenceCalibrationTests(unittest.TestCase):
         try:
             with patch("meteorcraft_ui.reference_calibration.SolverSettingsDialog.exec_", new=cancel), \
                     patch.object(controller.reference_actions, "_start") as start:
-                action.trigger()
+                button.click()
                 self.assertEqual(observations, [(True, True)])
                 start.assert_not_called()
                 self.assertFalse(controller.busy)

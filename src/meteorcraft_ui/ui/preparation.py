@@ -2,22 +2,10 @@
 from PyQt5 import QtCore, QtGui, QtWidgets
 
 from ..application.panorama import PROJECTION_LABELS
+from .materials import detail_group
 from .panorama import ImageView
 from .theme import TOKENS
-from .widgets import WrappedLabel, bind_glyph, frame, label
-
-
-class _StatusLabel(WrappedLabel):
-    def __init__(self, role):
-        super().__init__()
-        self.setProperty("role", role)
-        self.setTextFormat(QtCore.Qt.PlainText)
-        self.setWordWrap(True)
-        self.hide()
-
-    def setText(self, text):
-        super().setText(text)
-        self.setVisible(bool(text))
+from .widgets import CanvasEmptyState, CanvasStage, frame, label, scroll_area, set_action_height
 
 
 class PanoramaChoice(QtWidgets.QComboBox):
@@ -55,16 +43,10 @@ class PanoramaPreviewView(ImageView):
         self.frame_scale = 1.
         super().__init__(viewport_checker=True)
         empty = QtWidgets.QVBoxLayout(self.viewport())
-        empty.addStretch()
-        self.empty_icon = label()
-        bind_glyph(self.empty_icon, "panorama", 40, "canvas_muted")
-        empty.addWidget(self.empty_icon, 0, QtCore.Qt.AlignHCenter)
-        self.empty_message = label("生成底图预览后在此显示", "muted")
-        self.empty_message.setProperty("canvasCaption", True)
-        empty.addWidget(self.empty_message, 0, QtCore.Qt.AlignHCenter)
-        empty.addStretch()
-        for widget in (self.empty_icon, self.empty_message):
-            widget.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
+        empty.setContentsMargins(0, 0, 0, 0)
+        self.empty_state = CanvasEmptyState("panorama", "生成底图预览后在此显示")
+        self.empty_message = self.empty_state.hint
+        empty.addWidget(self.empty_state)
 
     def set_image(self, image, frame_scale=1.):
         self.image_replaced.emit()
@@ -73,8 +55,7 @@ class PanoramaPreviewView(ImageView):
         self.frame_scale = frame_scale
         self._fit = True
         super().set_image(image)
-        self.empty_icon.setVisible(self._pixmap is None)
-        self.empty_message.setVisible(self._pixmap is None)
+        self.empty_state.setVisible(self._pixmap is None)
 
     def replace_framed_image(self, image):
         if self._fit or self._source_image is None:
@@ -136,71 +117,113 @@ class PanoramaPreviewView(ImageView):
         super().resizeEvent(event)
 
 
-class PanoramaPreparation:
+class _PreviewSignals(QtCore.QObject):
+    loaded = QtCore.pyqtSignal(object, object, str)
+
+
+class _ExternalPreview(QtCore.QRunnable):
+    def __init__(self, record):
+        super().__init__()
+        from threading import Event
+        self.record = record
+        self.cancel = Event()
+        self.signals = _PreviewSignals()
+
+    def run(self):
+        from meteor_align.ha_adoption import base_preview
+        from meteor_align.project import signature
+        image = None
+        error = ""
+        try:
+            path = self.record["image"]
+            expected = self.record["image_signature"]
+            if signature(path) != expected:
+                raise ValueError("外部底图已变化，请重新导入。")
+            pixels = base_preview(self.record, None, self.cancel.is_set)
+            if signature(path) != expected:
+                raise ValueError("读取期间外部底图已变化。")
+            fmt = QtGui.QImage.Format_RGBA8888 if pixels.shape[2] == 4 else QtGui.QImage.Format_RGB888
+            image = QtGui.QImage(pixels.data, pixels.shape[1], pixels.shape[0], pixels.strides[0], fmt).copy()
+        except Exception as exc:
+            error = str(exc)
+        if not self.cancel.is_set():
+            self.signals.loaded.emit(self, image, error)
+
+
+class PanoramaPreparation(QtCore.QObject):
     def __init__(self, parent):
+        super().__init__(parent)
         self.stage = frame("panoramaStage")
         self.context = QtWidgets.QWidget(parent)
         layout = QtWidgets.QVBoxLayout(self.stage)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
-        self.status = label("底图预览", "groupTitle")
-        self.status.setFixedHeight(TOKENS["toolbar_height"])
-        heading = QtWidgets.QHBoxLayout()
-        heading.addWidget(self.status)
+        self.toolbar = QtWidgets.QWidget()
+        self.toolbar.setFixedHeight(TOKENS["toolbar_height"])
+        toolbar = QtWidgets.QHBoxLayout(self.toolbar)
+        toolbar.setContentsMargins(0, 0, 0, 0)
+        self.status = label("照片拼接 · 底图预览", "caption")
+        toolbar.addWidget(self.status)
+        self.switch_canvas = QtWidgets.QPushButton()
+        self.switch_canvas.clicked.connect(self._toggle_external)
+        self.switch_canvas.hide()
+        toolbar.addWidget(self.switch_canvas)
+        toolbar.addStretch()
+        layout.addWidget(self.toolbar)
+        canvas = CanvasStage()
+        layout.addWidget(canvas, 1)
         self.detail_notice = label("", "caption", wrap=True)
-        heading.addWidget(self.detail_notice, 1)
+        toolbar.addWidget(self.detail_notice)
         self.detail_notice.hide()
-        layout.addLayout(heading)
         self.view = PanoramaPreviewView()
-        layout.addWidget(self.view, 1)
+        self.empty_materials = QtWidgets.QPushButton("前往素材页")
+        self.empty_materials.clicked.connect(lambda: parent._navigate("materials"))
+        self.view.empty_state.add_action(self.empty_materials)
+        self.preview_stack = QtWidgets.QStackedWidget()
+        self.external_view = PanoramaPreviewView()
+        self.preview_stack.addWidget(self.view)
+        self.preview_stack.addWidget(self.external_view)
+        canvas.body.addWidget(self.preview_stack, 1)
+        self._external_key = None
+        self._external_job = None
+        self._layout_state = None
         self.detail_toggle = QtWidgets.QCheckBox("滚轮放大时显示高清细节")
         self.detail_toggle.setToolTip("使用当前构图已有的接缝，从原片补绘可见区域。")
         self.canvas_tools = tools = QtWidgets.QBoxLayout(QtWidgets.QBoxLayout.LeftToRight)
-        layout.addLayout(tools)
+        canvas.body.addLayout(tools)
         tools.addWidget(self.detail_toggle)
         self.loupe_enabled = QtWidgets.QCheckBox("按住查看 50% 原片细节")
         tools.addWidget(self.loupe_enabled)
         tools.addStretch()
         context_layout = QtWidgets.QVBoxLayout(self.context)
-        context_layout.setContentsMargins(0,0,0,0)
-        scroll = QtWidgets.QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
-        context_layout.addWidget(scroll)
+        context_layout.setContentsMargins(0, 0, 0, 0)
+        context_layout.setSpacing(8)
         content = QtWidgets.QWidget()
-        scroll.setWidget(content)
         options = QtWidgets.QVBoxLayout(content)
         options.setContentsMargins(0, 0, 8, 0)
         options.setSpacing(8)
-        self.step = _StatusLabel("heading")
-        options.addWidget(self.step)
-        self.hint = _StatusLabel("caption")
-        options.addWidget(self.hint)
+        self.step = label(role="tileTitle")
+        context_layout.addWidget(self.step)
+        self.hint = label(role="caption", wrap=True)
+        context_layout.addWidget(self.hint)
         self.mode = PanoramaChoice()
         self.mode.addItem("请选择底图类型", "")
         self.mode.model().item(0).setEnabled(False)
         self.mode.addItem("局部接片", "local")
         self.mode.addItem("360° 全景", "surround")
         self.mode.setAccessibleName("底图类型")
-        def option_group(title):
-            card = frame("group")
-            group_layout = QtWidgets.QVBoxLayout(card)
-            group_layout.setContentsMargins(10, 8, 10, 8)
-            group_layout.setSpacing(4)
-            group_layout.addWidget(label(title, "caption"))
-            options.addWidget(card)
-            return card, group_layout
-
-        _, mode_layout = option_group("底图类型")
+        self.mode_card, mode_layout = detail_group("底图类型")
+        options.addWidget(self.mode_card)
         mode_layout.addWidget(self.mode)
         self.projection = PanoramaChoice()
         for key in ("auto", "rectilinear", "cylindrical", "equirectangular", "stereographic", "mercator", "vertical_mercator"):
             self.projection.addItem(PROJECTION_LABELS[key], key)
         self.projection.setAccessibleName("局部接片投影")
-        self.projection_card, projection_layout = option_group("自动选择")
+        self.projection_card, projection_layout = detail_group("自动选择")
+        options.addWidget(self.projection_card)
         projection_layout.addWidget(self.projection)
-        self.local_card, local_layout = option_group("局部构图")
+        self.local_card, local_layout = detail_group("局部构图")
+        options.addWidget(self.local_card)
         self.local_card.hide()
         self.wrap_controls = QtWidgets.QWidget()
         wrap_layout = QtWidgets.QVBoxLayout(self.wrap_controls)
@@ -248,7 +271,8 @@ class PanoramaPreparation:
         self.rotation.setFixedWidth(72)
         self.rotation.setAccessibleName("360° 构图旋转角度")
         self.rotation.setToolTip("正值顺时针；按回车应用角度")
-        self.rotation_card, rotation_layout = option_group("构图旋转")
+        self.rotation_card, rotation_layout = detail_group("构图旋转")
+        options.addWidget(self.rotation_card)
         self.rotation_card.hide()
         self.rotation_slider = QtWidgets.QSlider(QtCore.Qt.Horizontal)
         self.rotation_slider.setProperty("role", "panoramaParameter")
@@ -262,20 +286,69 @@ class PanoramaPreparation:
         rotation_layout.addLayout(rotation_row)
         self.adopt_button = QtWidgets.QPushButton("采用底图并前往流星处理")
         self.adopt_button.setProperty("role", "primary")
+        set_action_height(self.adopt_button)
         self.adopt_button.hide()
-        options.addWidget(self.adopt_button)
+        context_layout.addWidget(self.adopt_button)
+        self.has_ha = False
+        self.skip_ha = QtWidgets.QPushButton("直接前往流星处理")
+        self.skip_ha.setProperty("role", "subtle")
+        self.skip_ha.hide()
+        context_layout.addWidget(self.skip_ha)
         self.start = QtWidgets.QPushButton("生成底图预览")
         self.start.setProperty("role", "primary")
         self.start.setObjectName("generatePanorama")
-        self.start.setFixedHeight(TOKENS["action_height"])
-        options.addWidget(self.start)
+        set_action_height(self.start)
+        context_layout.addWidget(self.start)
         self.export_button = QtWidgets.QPushButton("导出全景图…")
         self.export_button.hide()
         options.addWidget(self.export_button)
         self.materials = QtWidgets.QPushButton("返回素材页")
+        set_action_height(self.materials)
         self.materials.clicked.connect(lambda: parent._navigate("materials"))
-        options.addWidget(self.materials)
+        context_layout.addWidget(self.materials)
+        reference_card, reference = detail_group("底图来源")
+        options.addWidget(reference_card)
+        self.external_import = QtWidgets.QPushButton("导入外部全景 TIFF")
+        reference.addWidget(self.external_import)
+        self.calibrate_reference = QtWidgets.QPushButton("自动定位外部共同底图…")
+        self.calibrate_reference.hide()
+        reference.addWidget(self.calibrate_reference)
         options.addStretch()
+        context_layout.addWidget(scroll_area(content), 1)
+        self.update("", "auto", 0, False, None)
+
+    @property
+    def showing_external(self):
+        return self.preview_stack.currentWidget() is self.external_view
+
+    def _toggle_external(self):
+        self.preview_stack.setCurrentWidget(self.view if self.showing_external else self.external_view)
+        if self._layout_state:
+            self.update(*self._layout_state)
+
+    def set_shared_reference(self, record, project_path):
+        key = (project_path, tuple(record["image_signature"])) if record else None
+        if key == self._external_key:
+            return
+        self._external_key = key
+        if self._external_job:
+            self._external_job.cancel.set()
+            self._external_job = None
+        self.external_view.set_image(None)
+        self.preview_stack.setCurrentWidget(self.external_view if record else self.view)
+        if record:
+            self.external_view.empty_message.setText("正在读取外部全景…")
+            job = self._external_job = _ExternalPreview(record)
+            job.signals.loaded.connect(self._external_loaded)
+            QtCore.QThreadPool.globalInstance().start(job)
+
+    @QtCore.pyqtSlot(object, object, str)
+    def _external_loaded(self, job, image, error):
+        if self._external_job is job:
+            self._external_job = None
+            self.external_view.set_image(image)
+            self.external_view.empty_message.setText(error)
+
 
     def show_detail_error(self, message=""):
         if message and "接缝" in message:
@@ -286,13 +359,26 @@ class PanoramaPreparation:
         self.detail_notice.setVisible(bool(message))
 
     def update(self, mode, projection, count, busy, outcome, can_export=False):
+        self._layout_state = mode, projection, count, busy, outcome, can_export
+        external = self.showing_external
+        self.status.setText("外部全景 · 底图预览" if external else "照片拼接 · 底图预览")
+        self.switch_canvas.setVisible(bool(self._external_key))
+        self.switch_canvas.setText("使用底图照片拼接新底图" if external else "查看已采用的外部全景")
+        self.switch_canvas.setEnabled(not busy)
+        self.mode_card.setVisible(not external)
+        self.start.setVisible(not external and count >= 2)
+        self.detail_toggle.setVisible(not external and count >= 2)
+        self.loupe_enabled.setVisible(not external and count >= 2)
+        self.empty_materials.setVisible(count < 2)
+        self.empty_materials.setEnabled(not busy)
+        self.external_import.setEnabled(not busy)
         for widget, value in ((self.mode, mode), (self.projection, projection)):
             with QtCore.QSignalBlocker(widget):
                 widget.setCurrentIndex(widget.findData(value))
         needs_type = count >= 2 and not mode
         for control, prop, value in ((self.mode, "currentStep", needs_type),
-                                     (self.materials, "role", "subtle"),
-                                     (self.start, "role", "primary" if mode and count >= 2 and not can_export else "")):
+                                     (self.materials, "role", "primary" if count < 2 and not external else ""),
+                                     (self.start, "role", "primary" if count >= 2 and not can_export else "")):
             if control.property(prop) != value:
                 control.setProperty(prop, value)
                 control.style().unpolish(control)
@@ -308,6 +394,9 @@ class PanoramaPreparation:
         self.rotation.setEnabled(not busy)
         self.projection.setEnabled(not busy)
         self.start.setEnabled(not busy and bool(mode) and count >= 2)
+        self.adopt_button.setText("采用底图并前往 Hα 对齐与叠加" if self.has_ha else "采用底图并前往流星处理")
+        self.skip_ha.setVisible(can_export and self.has_ha)
+        self.skip_ha.setEnabled(can_export and not busy)
         self.adopt_button.setVisible(can_export)
         self.adopt_button.setEnabled(can_export and not busy)
         self.export_button.setVisible(can_export)
@@ -323,6 +412,18 @@ class PanoramaPreparation:
         else:
             title = "生成底图预览"
             message = f"{count} 张照片 · " + ("天空居中，地景环绕。" if mode == "surround" else "按照片覆盖范围选择投影，也可手动指定。")
+        if external:
+            from pathlib import Path
+            title, message = "已采用外部全景", Path(self._external_key[1][0]).name
+            for control in (self.local_card, self.rotation_card, self.projection_card, self.export_button,
+                            self.materials):
+                control.hide()
+            self.adopt_button.setText("前往 Hα 对齐与叠加" if self.has_ha else "前往流星处理")
+            self.adopt_button.show()
+            self.adopt_button.setEnabled(not busy)
+            self.skip_ha.setVisible(self.has_ha)
+            self.skip_ha.setEnabled(not busy)
         self.step.setText(title)
         self.hint.setText(message)
+        self.hint.setVisible(bool(message))
         self.start.setText("重新生成预览" if can_export else "生成底图预览")

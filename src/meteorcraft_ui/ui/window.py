@@ -25,8 +25,8 @@ from .widgets import (
 
 
 PAGES = {
-    "materials": "素材", "panorama": "全景底图", "meteors": "流星处理",
-    "ha": "Hα 对齐与叠加", "export": "检查与导出", "settings": "设置与帮助",
+    "materials": "素材", "panorama": "全景底图", "ha": "Hα 对齐与叠加",
+    "meteors": "流星处理", "export": "检查与导出", "settings": "设置与帮助",
 }
 
 
@@ -35,6 +35,7 @@ class MainWindow(QMainWindow):
     open_requested = pyqtSignal()
     save_requested = pyqtSignal()
     save_as_requested = pyqtSignal()
+    history_requested = pyqtSignal(bool)
     home_requested = pyqtSignal()
     page_requested = pyqtSignal(str)
     close_requested = pyqtSignal()
@@ -84,6 +85,7 @@ class MainWindow(QMainWindow):
         self._recovery_available = False
         self._active_task = None
         self._task_kind = ''
+        self._history_available = (False, False)
 
         self.setWindowTitle("MeteorCraft")
         self.setWindowIcon(QIcon(str(BRAND_ASSET)))
@@ -110,13 +112,20 @@ class MainWindow(QMainWindow):
         self._shortcuts = {
             "new": QShortcut(QKeySequence(QKeySequence.New), self),
             "open": QShortcut(QKeySequence(QKeySequence.Open), self),
+            "save_as": QShortcut(QKeySequence("Ctrl+Shift+S"), self),
+            "undo": QShortcut(QKeySequence("Ctrl+Z"), self),
+            "redo": QShortcut(QKeySequence("Ctrl+Y"), self),
+            "redo_alt": QShortcut(QKeySequence("Ctrl+Shift+Z"), self),
             "save": QShortcut(QKeySequence(QKeySequence.Save), self),
             "discard_manual": QShortcut(QKeySequence(Qt.Key_Escape), self),
         }
         self._shortcuts["new"].activated.connect(self.new_requested.emit)
         self._shortcuts["open"].activated.connect(self.open_requested.emit)
+        self._shortcuts["save_as"].activated.connect(self.save_as_requested.emit)
+        for key in ("undo", "redo", "redo_alt"):
+            self._shortcuts[key].activated.connect(lambda key=key: self._history_shortcut(key != "undo"))
         self._shortcuts["save"].activated.connect(self.save_requested.emit)
-        self._shortcuts["discard_manual"].activated.connect(self._meteors.discard_manual_draft)
+        self._shortcuts["discard_manual"].activated.connect(self._escape_workspace)
         self._loading = frame("panel")
         self._loading.setParent(root)
         loading_layout = QVBoxLayout(self._loading)
@@ -224,9 +233,11 @@ class MainWindow(QMainWindow):
         self._screens.setCurrentWidget(self._home)
         self._home_bar.setGeometry(0, 0, self._home.width(), TOKENS["header_height"])
         self._home.setFocus(Qt.OtherFocusReason)
+        self.set_history_state(False, False)
         self._shortcuts["new"].setEnabled(True)
         self._shortcuts["open"].setEnabled(True)
-        self._shortcuts["save"].setEnabled(False)
+        for key in ("save", "save_as", "undo", "redo", "redo_alt"):
+            self._shortcuts[key].setEnabled(False)
 
     def show_project(self, name: str, path: str, dirty: bool,
                      page: str = "materials", source_count: int = 0):
@@ -245,7 +256,8 @@ class MainWindow(QMainWindow):
         self._screens.setCurrentWidget(self._workspace)
         self._shortcuts["new"].setEnabled(False)
         self._shortcuts["open"].setEnabled(False)
-        self._shortcuts["save"].setEnabled(True)
+        for key in ("save", "save_as", "undo", "redo", "redo_alt"):
+            self._shortcuts[key].setEnabled(True)
         if not self._tasks_open:
             self._select_page(page if page in PAGES else "materials")
 
@@ -303,6 +315,7 @@ class MainWindow(QMainWindow):
         if not running and kind and self._task_kind not in ("", kind):
             return
         self._task_kind = kind if running else ""
+        self.set_history_state(*self._history_available)
         if running:
             task = self._active_task or {}
             if stopping and task:
@@ -326,7 +339,8 @@ class MainWindow(QMainWindow):
             exporting = task.get("kind") in ("export_run", "stitch_export")
             if exporting and total <= 0:
                 done, total = max(1, min(99, task.get("done", 0))), 100
-            self.progress_overlay.show_progress(message or default, done, total, show_percent=exporting)
+            self.progress_overlay.show_progress(message or default, done, total, show_percent=exporting,
+                                                indeterminate=self._ha.busy and total <= 0)
         elif not self.progress_overlay.progress_timeout.isActive():
             self.progress_overlay.finish_progress(False)
 
@@ -336,8 +350,15 @@ class MainWindow(QMainWindow):
     def _cancel_task(self):
         if self._task_kind == "import":
             self.cancel_import_requested.emit()
+        elif self._ha.busy:
+            self._ha.cancel()
         elif self._task_kind == "processing":
             self.cancel_processing_requested.emit()
+
+    def set_history_state(self, can_undo, can_redo):
+        self._history_available = can_undo, can_redo
+        self.undo_button.setEnabled(can_undo and not self._task_kind)
+        self.redo_button.setEnabled(can_redo and not self._task_kind)
 
     def set_save_state(self, dirty: bool, saved_at: str = ""):
         text = "● 有未保存修改" if dirty else f"已保存 {saved_at}".strip()
@@ -509,6 +530,7 @@ class MainWindow(QMainWindow):
         self._materials.inspector.classify_requested.connect(self.classify_materials_requested.emit)
         self._materials.inspector.review_requested.connect(self.review_classifications_requested.emit)
         self._materials.inspector.panorama_requested.connect(lambda: self._navigate("panorama"))
+        self._materials.inspector.ha_requested.connect(lambda: self._navigate("ha"))
         self._materials.inspector.meteor_requested.connect(lambda: self._navigate("meteors"))
         self._materials.preview_requested.connect(self.material_preview_requested.emit)
         self._materials.remove_requested.connect(self.remove_materials_requested.emit)
@@ -529,7 +551,10 @@ class MainWindow(QMainWindow):
         self._meteors.cancel_requested.connect(self.cancel_processing_requested.emit)
         self._stage_pages.addWidget(self._meteors)
         self._ha = HaPage()
-        self._stage_pages.addWidget(self._ha)
+        self._ha.expanded_changed.connect(self._update_responsive_layout)
+        self._ha.processing_changed.connect(self.set_processing_state)
+        self._ha.task_failed.connect(self.show_error)
+        self._stage_pages.addWidget(self._ha.stage)
         self._stage_pages.addWidget(self._export)
         self._tasks = TasksPage()
         self._tasks.back_requested.connect(lambda: self._navigate("settings"))
@@ -610,6 +635,18 @@ class MainWindow(QMainWindow):
         self._material_count.setText(str(count))
         self._nav_buttons["materials"].setToolTip(f"素材（{count} 张）")
 
+    def _escape_workspace(self):
+        for page in (self._ha, self._meteors, self._export):
+            if page.expanded:
+                page.toggle_canvas()
+                return
+        self._meteors.discard_manual_draft()
+
+    def _history_shortcut(self, redo):
+        from PyQt5.QtWidgets import QApplication, QAbstractSpinBox, QLineEdit, QPlainTextEdit, QTextEdit
+        if not isinstance(QApplication.focusWidget(), (QAbstractSpinBox, QLineEdit, QPlainTextEdit, QTextEdit)):
+            self.history_requested.emit(redo)
+
     def _build_header(self):
         header = QWidget()
         header.setFixedHeight(TOKENS["header_height"])
@@ -625,19 +662,30 @@ class MainWindow(QMainWindow):
         self._save_state.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
         title_row.addWidget(self._save_state)
         row.addLayout(title_row)
-        row.addSpacing(40)
         row.addStretch(1)
 
         self._drawer_button = QPushButton("上下文面板")
         self._drawer_button.setCheckable(True)
         self._drawer_button.toggled.connect(self._toggle_drawer)
         row.addWidget(self._drawer_button)
+        self.undo_button = QPushButton("撤销")
+        self.redo_button = QPushButton("重做")
+        for button, key in ((self.undo_button, "Ctrl+Z"), (self.redo_button, "Ctrl+Y")):
+            button.setToolTip(f"{button.text()}（{key}）")
+            button.setProperty("headerSecondary", True)
+            button.clicked.connect(lambda checked=False, redo=button is self.redo_button: self.history_requested.emit(redo))
+            row.addWidget(button)
+        self.save_as_button = QPushButton("另存为")
+        self.save_as_button.setToolTip("另存为（Ctrl+Shift+S）")
+        self.save_as_button.setProperty("headerSecondary", True)
+        self.save_as_button.clicked.connect(self.save_as_requested.emit)
+        row.addWidget(self.save_as_button)
         save = QPushButton("保存项目")
         save.setToolTip("保存项目（Ctrl+S）")
         save.clicked.connect(self.save_requested.emit)
         row.addWidget(save)
         save.setProperty("headerSecondary", True)
-        self._header_actions = (save, self._drawer_button)
+        self._header_actions = (save, self.save_as_button, self._drawer_button, self.undo_button, self.redo_button)
         for button in self._header_actions:
             button.setProperty("role", "headerAction")
             button.setFixedHeight(TOKENS["control_md"])
@@ -652,7 +700,7 @@ class MainWindow(QMainWindow):
         outer.setContentsMargins(14, 14, 14, 14)
         self._inspector_pages = QStackedWidget()
         self._inspector_pages.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
-        for page in (self._materials.inspector, self._panorama.context,
+        for page in (self._materials.inspector, self._panorama.context, self._ha.inspector,
                      self._meteors.inspector, self._export.inspector):
             self._inspector_pages.addWidget(page)
         outer.addWidget(self._inspector_pages)
@@ -680,46 +728,29 @@ class MainWindow(QMainWindow):
 
     def _select_page(self, key):
         entering_settings = key == "settings" and self._stage_pages.currentWidget() != self._settings
+        changing_page = self._tasks_open or key != self._current_page
         self._tasks_open = False
-        if key != self._current_page:
+        if changing_page:
             self._drawer_open = False
         self._current_page = key
         self._meteors.set_active(key == "meteors")
         self._export.set_active(key == "export")
+        self._materials.set_active(key == "materials")
+        if key != "ha" and self._ha.expanded:
+            self._ha.toggle_canvas()
         self._nav_buttons[key].setChecked(True)
         self._page_title.setText(PAGES[key])
-        if key == "materials":
-            self._stage_pages.setCurrentWidget(self._materials)
-            self._inspector_pages.setCurrentWidget(self._materials.inspector)
-            self._materials.set_active(True)
-            self._update_responsive_layout()
-            return
-
-        self._materials.set_active(False)
-        if key == "ha":
-            self._stage_pages.setCurrentWidget(self._ha)
-            self._update_responsive_layout()
-            return
-        if key == "panorama":
-            self._stage_pages.setCurrentWidget(self._panorama.stage)
-            self._inspector_pages.setCurrentWidget(self._panorama.context)
-            self._update_responsive_layout()
-            return
-
-        if key == "meteors":
-            self._stage_pages.setCurrentWidget(self._meteors)
-            self._inspector_pages.setCurrentWidget(self._meteors.inspector)
-            self._update_responsive_layout()
-            return
-
-        if key == "export":
-            self._stage_pages.setCurrentWidget(self._export)
-            self._inspector_pages.setCurrentWidget(self._export.inspector)
-            self._update_responsive_layout()
-            return
-
-        self._stage_pages.setCurrentWidget(self._settings)
+        stages = {"materials": self._materials, "panorama": self._panorama.stage, "ha": self._ha.stage,
+                  "meteors": self._meteors, "export": self._export, "settings": self._settings}
+        inspectors = {"materials": self._materials.inspector, "panorama": self._panorama.context,
+                      "ha": self._ha.inspector, "meteors": self._meteors.inspector, "export": self._export.inspector}
+        self._stage_pages.setCurrentWidget(stages[key])
+        if key in inspectors:
+            self._inspector_pages.setCurrentWidget(inspectors[key])
         self._update_responsive_layout()
+        nav = self._nav_buttons[key]
+        if changing_page and (not nav.hasFocus() or key == "ha" and not nav.property("keyboardFocus")):
+            stages[key].setFocus(Qt.OtherFocusReason)
         if entering_settings:
             self.settings_requested.emit()
 
@@ -742,6 +773,7 @@ class MainWindow(QMainWindow):
             self._drawer_open = False
         expanded = not self._tasks_open and (
             self._current_page == "meteors" and self._meteors.expanded
+            or self._current_page == "ha" and self._ha.expanded
             or self._current_page == "export" and self._export.expanded
         )
         self._sidebar.setVisible(not expanded)
@@ -753,7 +785,7 @@ class MainWindow(QMainWindow):
         for button in (*self._nav_buttons.values(), self._home_button):
             button.setToolButtonStyle(Qt.ToolButtonIconOnly if compact else Qt.ToolButtonTextBesideIcon)
         self._material_count.setVisible(not compact)
-        has_inspector = self._current_page in ("materials", "panorama", "meteors", "export")
+        has_inspector = self._current_page in ("materials", "panorama", "ha", "meteors", "export")
         self._drawer_button.setVisible(drawer and not self._tasks_open and has_inspector)
         self._drawer_button.setChecked(self._drawer_open)
         only_inspector = drawer and self._drawer_open and has_inspector and not self._tasks_open
@@ -765,6 +797,8 @@ class MainWindow(QMainWindow):
             QBoxLayout.TopToBottom if drawer and show_inspector else QBoxLayout.LeftToRight)
         self._meteors.set_inspector_visible(show_inspector)
         self._stage_pages.setVisible(expanded or not only_inspector)
+        for button in (self.undo_button, self.redo_button):
+            button.setVisible(width >= 820)
         header = self._workspace_header.layout()
         header.setContentsMargins(8 if compact else 20, 0, 0 if self._workspace_controls.isVisibleTo(self._workspace_header) else 12, 0)
         header.setSpacing(8)

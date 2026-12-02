@@ -399,7 +399,11 @@ def _render(project, cancelled, *, preview=False, occluded=None, outside=None, l
     if reference != project["reference"] or signature(reference) != record["image_signature"]:
         raise ValueError("底图已变化，请重新采用。")
     identity = base_identity(record, chart, deps)
+    from .ha_adoption import effect_inputs, active_effect, enhanced, overlay
+    effect = active_effect(project)
     observed = [*deps, record["image_signature"]]
+    if effect:
+        observed.extend(effect_inputs(effect))
     with tifffile.TiffFile(reference) as tif:
         page = tif.pages[0]
         base_icc, transfer = meteor_profile(page, external)
@@ -473,11 +477,13 @@ def _render(project, cancelled, *, preview=False, occluded=None, outside=None, l
     if preview:
         if any(signature(item[0]) != item for item in observed):
             raise ValueError('输入在预览期间发生变化，请重新检查。')
-        if layer_only:
+        if layer_only or effect:
             for top in range(0,base.shape[0],128):
                 check(cancelled)
                 area = slice(top,top+128)
                 straight_layer(base[area],composite[area],layer[area])
+        if effect and not layer_only:
+            composite = overlay(enhanced(base, effect, (0, 0, *base.shape[1::-1]), transform), layer)
         output = layer if layer_only else composite
         return display_meteor_pixels(output, base_icc, transfer)
     if not accepted:
@@ -487,6 +493,8 @@ def _render(project, cancelled, *, preview=False, occluded=None, outside=None, l
         straight_layer(base[area], composite[area], layer[area])
     if has_unclipped_sky and not layer[...,3].any() and not had_visible_signal:
         raise ValueError("选区内没有测得高于背景的轨迹信号，请检查选区。")
+    if effect:
+        composite = overlay(enhanced(base, effect, (0, 0, *base.shape[1::-1]), transform), layer)
     return layer, composite, options, observed
 
 

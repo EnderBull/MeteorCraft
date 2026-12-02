@@ -140,8 +140,8 @@ class ProjectBackend:
     def save(self, path: Path, project: dict) -> None:
         self._save(path, project)
 
-    def scan_materials(self, paths, progress=None, cancelled=None) -> dict:
-        return scan_materials(paths, self._validate_page, progress, cancelled)
+    def scan_materials(self, paths, progress=None, cancelled=None, *, allow_ha=False) -> dict:
+        return scan_materials(paths, self._validate_page, progress, cancelled, allow_ha=allow_ha)
 
-    def read_material_preview(self, path: str | Path):
-        return read_material_preview(path, self._display_rgb, self._validate_page)
+    def read_material_preview(self, path: str | Path, *, allow_ha=False):
+        return read_material_preview(path, self._display_rgb, self._validate_page, allow_ha=allow_ha)

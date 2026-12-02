@@ -20,9 +20,10 @@ class MaterialScanThread(QtCore.QThread):
 
     def run(self):
         try:
+            options = {"allow_ha": True} if self.purpose == "ha" else {}
             self.result = self.session.scan_materials(
                 self.paths, progress=self.progress.emit,
-                cancelled=self.cancelled.is_set,
+                cancelled=self.cancelled.is_set, **options,
             )
         except Exception as error:
             self.error = str(error)

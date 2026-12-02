@@ -241,8 +241,9 @@ QFrame#panel, QFrame#errorBanner {{
     background: {surface_1};
     border-radius: {radius_panel}px;
 }}
-QFrame#stage {{ background: {stage_bg}; border-radius: {radius_panel}px; }}
+QFrame#stage, QFrame#emptyCanvas {{ background: {stage_bg}; border-radius: {radius_panel}px; }}
 QFrame#group {{
+    border: 0; border-top: 1px solid {panel_border_top};
     background: {surface_card};
     border-radius: {radius_group}px;
 }}
@@ -255,7 +256,7 @@ QPushButton, QToolButton {{
 QPushButton:hover, QToolButton:hover {{ background: {button_hover}; }}
 QPushButton:pressed, QToolButton:pressed {{ background: {button_press}; }}
 QPushButton[role="primary"], QPushButton#emptyImportButton {{
-    background: {accent}; color: {on_accent}; font-weight: 600;
+    background: {accent}; color: {on_accent}; font-size: {font_md}px; font-weight: 600;
     border-color: {primary_border}; border-top-color: {primary_border_top};
     border-bottom-color: {primary_border_bottom};
 }}
@@ -272,8 +273,9 @@ QFrame#errorToast {{ background: {surface_1}; border-radius: 10px; }}
 QWidget#errorStripe {{ background: {st_err}; }}
 QPushButton#emptyImportButton {{
     border-radius: 8px;
-    min-height: {lg_content}px; font-size: {font_lg}px; padding: 0 28px;
+    padding: 0 28px;
 }}
+QPushButton[workspaceAction="true"] {{ min-height: {action_content}px; }}
 QPushButton:disabled, QPushButton[role="primary"]:disabled, QPushButton#emptyImportButton:disabled {{
     background: {disabled_bg}; color: {text_secondary}; border-color: {disabled_border};
     border-top: 1px solid {disabled_border_top};
@@ -437,9 +439,7 @@ QPushButton[role="panoramaMode"], QPushButton[role="materialPurpose"] {{
     background: transparent; color: {text_secondary}; padding: 0 6px;
     border: {control_border_width}px solid transparent;
 }}
-QPushButton[role="materialPurpose"] {{
-    min-height: {purpose_content}px; padding: 0 12px; border: 1px solid transparent;
-}}
+QPushButton[role="materialPurpose"] {{ padding: 0 16px; }}
 QPushButton[role="panoramaMode"]:hover, QPushButton[role="materialPurpose"]:hover {{
     background: {segment_hover_bg}; color: {text_primary};
 }}
@@ -530,7 +530,7 @@ QLabel[role="exportBadge"][tone="st_err"] {{ color: {st_err}; }}
 QLabel[role="exportBadge"][tone="st_ok"] {{ color: {st_ok}; }}
 
 QDoubleSpinBox[role="numeric"] {{ color: {text_primary}; }}
-QDoubleSpinBox[role="numeric"], QLabel[role="numeric"] {{
+QSpinBox[role="numeric"], QDoubleSpinBox[role="numeric"], QLabel[role="numeric"] {{
     font-family: "Cascadia Mono", Consolas;
 }}
 QScrollBar:horizontal {{ background: transparent; height: 8px; }}
@@ -569,13 +569,12 @@ QPushButton[role="taskStop"] {{
 QPushButton[role="taskStop"]:enabled:hover {{ background: {error_button_hover}; }}
 QPushButton[role="taskStop"]:disabled {{ color: {text_secondary}; background: {surface_2}; }}
 QPushButton[headerSecondary="true"] {{ background: transparent; color: {text_secondary}; border-color: transparent; }}
-QPushButton[headerSecondary="true"]:hover {{ background: {surface_2}; color: {text_primary}; }}
+QPushButton[headerSecondary="true"]:enabled:hover {{ background: {surface_2}; color: {text_primary}; }}
+QPushButton[headerSecondary="true"]:disabled {{ color: {text_tertiary}; }}
 QPushButton[headerSecondary="true"][keyboardFocus="true"]:focus {{ border: 2px solid {accent_outline}; }}
 QPushButton[role="materialRemove"] {{ margin: 7px 3px; padding: 0 3px; min-height: 0; background: transparent; border-color: transparent; color: {text_secondary}; }}
 QPushButton[role="materialRemove"][rowHover="true"], QPushButton[role="materialRemove"]:hover {{ background: {surface_3}; }}
 QPushButton[role="materialRemove"][keyboardFocus="true"]:focus {{ border: 2px solid {accent_outline}; }}
-QPushButton#materialNext {{ font-size: {font_lg}px; }}
-QPushButton#materialNext, QPushButton#generatePanorama {{ min-height: {action_content}px; max-height: {action_content}px; }}
 QPushButton[role="headerAction"] {{ min-height: {medium_content}px; max-height: {medium_content}px; }}
 QToolButton[role="nav"] {{ min-height: {nav_content}px; max-height: {nav_content}px; }}
 QComboBox[panoramaChoice="true"] {{ padding-right: 24px; }}
@@ -584,6 +583,7 @@ QDialog#importMaterialsDialog QFrame#homeTileSurface[focused="true"] {{ border-c
 QDialog#importMaterialsDialog QLabel[role="homeArrow"] {{ color: {arrow_idle}; }}
 QDialog#importMaterialsDialog QLabel[role="homeArrow"][active="true"] {{ color: {text_primary}; }}
 QFrame#meteorViewModes QPushButton {{ padding: 0 16px; }}
+QListWidget#haStrip {{ background: {surface_1}; border: 0; border-radius: {radius_group}px; padding: 0; }}
 QFrame#meteorZoomBar {{
     background: {surface_1}; border: {control_border_width}px solid {panel_border}; border-radius: 8px;
 }}
@@ -643,6 +643,7 @@ def apply_theme(app, mode="dark"):
     app.setPalette(palette)
     app.setStyleSheet(STYLE.format(
         purpose_content=TOKENS["toolbar_height"] - 8, nav_content=TOKENS["toolbar_height"] - 4,
-        medium_content=TOKENS["control_md"] - 4, action_content=TOKENS["action_height"] - 4,
-        sm_content=TOKENS["control_sm"] - 4, lg_content=TOKENS["control_lg"] - 4, **TOKENS,
+        medium_content=TOKENS["control_md"] - 4,
+        sm_content=TOKENS["control_sm"] - 4,
+        action_content=TOKENS["action_height"] - 2 * TOKENS["control_border_width"], **TOKENS,
     ))

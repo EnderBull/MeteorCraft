@@ -37,7 +37,7 @@ class ExternalMeteorUiTests(unittest.TestCase):
 
     def setUp(self):
         root = Path(__file__).resolve().parents[2]
-        cache = root / ".cache" / "external-tiff-meteor"
+        cache = Path(os.environ.get("METEORCRAFT_TEST_CACHE_ROOT", root / ".cache" / "external-tiff-meteor"))
         cache.mkdir(exist_ok=True, parents=True)
         folder = TemporaryDirectory(dir=cache)
         self.addCleanup(folder.cleanup)
@@ -106,7 +106,7 @@ class ExternalMeteorUiTests(unittest.TestCase):
         record["image_signature"] = ["different", 1, 2]
         self.assertFalse(target_sky.matches(project))
 
-    def test_empty_project_menu_background_retry_review_and_reopen(self):
+    def test_panorama_import_background_retry_review_and_reopen(self):
         self.session.set_last_page("meteors")
         window = MainWindow()
         controller = ProjectController(self.session, window)
@@ -127,16 +127,38 @@ class ExternalMeteorUiTests(unittest.TestCase):
             window.show()
             with patch.object(auto_target_sky, "generate", side_effect=(
                     ValueError("天空证据不足"), (self.matte, np.zeros_like(self.matte)))) as generate:
-                self.assertEqual(page.action_state()[0], "选择流星底图")
-                page.primary_action()
-                self.assertTrue(actions.menu.isVisible())
-                self.assertIn("外部全景 TIFF", actions.choose.text())
-                actions.menu.hide()
-                with patch.object(QtWidgets.QFileDialog, "getOpenFileName", return_value=(str(self.path), "")):
-                    actions.choose.trigger()
+                self.assertEqual(page.action_state(), (
+                    "前往全景底图", True, "请先在全景底图页生成底图或导入外部全景 TIFF。",
+                ))
+                self.assertTrue(page.reference_button.isHidden())
+                self.assertEqual({action.text() for action in actions.menu.actions()}, {
+                    "重新进行星点对齐", "查看共同底图…", "导入共同底图天球模型…",
+                })
+                self.assertTrue(page.canvas.go_panorama.isVisible())
+                page.canvas.go_panorama.click()
+                self.assertEqual(window.current_page, "panorama")
+                window._navigate("meteors")
+                primary = page.inspector.action if page.inspector.action.isVisible() else page.compact_action
+                self.assertTrue(primary.isVisible())
+                with patch.object(QtWidgets.QFileDialog, "getOpenFileName", return_value=(str(self.path), "")) as picker:
+                    primary.click()
+                    self.assertEqual(window.current_page, "panorama")
+                    picker.assert_not_called()
+                    window._panorama.external_import.click()
+                    picker.assert_called_once()
                 wait(lambda: masks.failed is not None and not controller.busy)
                 self.assertEqual(self.session.project["sources"], [])
                 self.assertNotIn("reference_astrometry", self.session.project)
+                self.assertEqual(self.session.project["meteorcraft_ui"]["selected_reference"]["image"], str(self.path))
+                window._panorama.adopt_button.click()
+                self.assertEqual(window.current_page, "meteors")
+                self.assertEqual(page.target_name, self.path.name)
+                self.assertFalse(page.canvas.go_panorama.isVisible())
+                self.assertEqual(page.reference_button.text(), "底图与对齐…")
+                self.assertTrue(page.reference_button.isEnabled())
+                self.assertFalse(actions.align.isEnabled())
+                self.assertTrue(actions.view.isEnabled())
+                self.assertTrue(actions.model.isEnabled())
                 self.assertTrue(page.sky_mask_button.isVisible())
                 self.assertEqual(page.action_state()[0], "导入流星照片")
                 page.sky_retry_button.click()
@@ -159,6 +181,7 @@ class ExternalMeteorUiTests(unittest.TestCase):
             source_id, = imported["affected_ids"]
             controller._refresh()
             self.assertEqual(page.action_state()[0], "对齐星点并检测流星")
+            self.assertTrue(actions.align.isEnabled())
             chart = chart_for(self.record)
             model = dict(chart=chart, camera=dict(size=chart["size"], kind="rectilinear", focal=chart["scale"],
                          params=[0.]*8, orientation=chart["pose"]), holdout=[])

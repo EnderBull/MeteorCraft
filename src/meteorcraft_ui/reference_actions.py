@@ -29,9 +29,10 @@ class ReferenceActions(QtCore.QObject):
         self._preview_signature = None
         self.menu = QtWidgets.QMenu(self.button)
         self.button.setMenu(self.menu)
-        self.generated = self.menu.addAction("使用本工程生成的底图", self.choose_generated)
-        self.window._panorama.adopt_button.clicked.connect(lambda: self.choose_generated(open_meteors=True))
-        self.choose = self.menu.addAction("选择外部全景 TIFF…", self.choose_reference)
+        panorama = self.window._panorama
+        panorama.adopt_button.clicked.connect(lambda: self._advance(panorama.has_ha))
+        panorama.skip_ha.clicked.connect(lambda: self._advance(False))
+        panorama.external_import.clicked.connect(self.choose_reference)
         self.align = self.menu.addAction("重新进行星点对齐", lambda: controller.relative_tools.solve(None))
         self.model = self.menu.addAction("导入共同底图天球模型…", self.choose_model)
         self.view = self.menu.addAction("查看共同底图…", self.view_reference)
@@ -44,19 +45,11 @@ class ReferenceActions(QtCore.QObject):
         page.switch_base_button.clicked.connect(self._switch_base)
         page.keep_base_button.clicked.connect(self._keep_base)
         page.sky_mask_button.clicked.connect(self._import_sky_mask)
-        page.reference_requested.connect(self.choose_project_panorama)
         page.stitch_review_requested.connect(lambda source_id, candidate_id: self.controller.relative_tools.review_stitch(source_id, candidate_id))
         page.alignment_requested.connect(lambda: self.controller.relative_tools.solve(None))
         self.window.cancel_processing_requested.connect(self.cancel)
         self.window.settings_project_busy_changed.connect(self._set_busy)
         self.refresh()
-
-    def choose_project_panorama(self):
-        if self.controller.busy:
-            return
-        page = self.window._meteors
-        anchor = page.inspector.action if page.inspector.action.isVisible() else page.compact_action
-        self.menu.popup(anchor.mapToGlobal(anchor.rect().bottomLeft()))
 
     def refresh(self):
         self._set_busy(self.controller.busy)
@@ -128,7 +121,7 @@ class ReferenceActions(QtCore.QObject):
         self._dismissed_key = self._update_key
         self.window._meteors.base_update.hide()
 
-    def _switch_base(self, checked=False, *, open_meteors=False):
+    def _switch_base(self, checked=False, *, open_meteors=False, via_ha=False):
         captured = self._capture()
         if captured is None or not self._update_key:
             return
@@ -141,7 +134,7 @@ class ReferenceActions(QtCore.QObject):
             actions.apply_internal_update(self.session, captured, new, sources, verified_inputs=verified_inputs)
             self.controller._refresh()
             if open_meteors:
-                self.window._navigate("meteors")
+                self._after_adopt(via_ha)
             return "已切换到新版底图。"
         self._start(captured, "正在核对并迁移流星落点…",
                     lambda cancelled: migrate(project, new, cancelled, verified_inputs=verified_inputs), complete)
@@ -153,7 +146,9 @@ class ReferenceActions(QtCore.QObject):
         self.window._meteors.keep_base_button.setEnabled(not busy)
         self.window._meteors.sky_mask_button.setEnabled(not busy)
         self.window._meteors.sky_retry_button.setEnabled(not busy)
-        self.button.setEnabled(not busy and self.session.path is not None)
+        self._update_menu()
+        self.button.setEnabled(not busy and self.session.path is not None
+                               and any(action.isEnabled() for action in self.menu.actions()))
 
     @staticmethod
     def _external_reference(project):
@@ -169,9 +164,7 @@ class ReferenceActions(QtCore.QObject):
         selected = mapping(mapping(project.get(actions.META)).get(actions.FIELD))
         align = spherical_reference(project) and (selected.get("flavor") == "external" or selected.get("stitch_geometry"))
         self.align.setEnabled(bool(align and self.window._meteors.sources))
-        self.generated.setEnabled(bool(self.controller.stitching.preview_tiff or
-                                       (self.session.project or {}).get(actions.META, {}).get("generated_reference")))
-        available = self._external_reference(self.session.project or {}) is not None
+        available = self._external_reference(project) is not None
         self.model.setEnabled(available)
         self.view.setEnabled(available)
 
@@ -239,7 +232,7 @@ class ReferenceActions(QtCore.QObject):
                 return "已采用相对坐标底图。天球流星对齐需要 ICRS 底图，请保存工程。"
             if model:
                 return "共同底图和天球坐标已绑定，请保存工程。"
-            return "已选择流星底图，请添加流星照片或开始星点对齐。"
+            return "已采用工程底图。"
         return "共同底图未变化。"
 
     def view_reference(self):
@@ -300,12 +293,21 @@ class ReferenceActions(QtCore.QObject):
         if self.worker is not None and not self.worker.cancelled.is_set():
             self.window.set_processing_state(True, message=message)
 
-    def choose_generated(self, *, open_meteors=False):
+    def _after_adopt(self, via_ha):
+        self.window._navigate("ha" if via_ha else "meteors")
+
+    def _advance(self, via_ha):
+        if self.window._panorama.showing_external:
+            self._after_adopt(via_ha)
+        else:
+            self.choose_generated(open_meteors=True, via_ha=via_ha)
+
+    def choose_generated(self, *, open_meteors=False, via_ha=False):
         if open_meteors and self.controller.busy:
             self.window.show_error("工程正在处理，请稍后采用底图。")
             return
         if self._update_key:
-            self._switch_base(open_meteors=open_meteors)
+            self._switch_base(open_meteors=open_meteors, via_ha=via_ha)
             return
         captured = self._capture()
         if captured is None:
@@ -337,7 +339,7 @@ class ReferenceActions(QtCore.QObject):
                 self._preview_signature = record["image_signature"]
                 self.button.setIcon(QtGui.QIcon(QtGui.QPixmap.fromImage(preview_image)))
                 self.window._meteors.show_adopted_preview(record["image_signature"], preview_image)
-                self.window._navigate("meteors")
+                self._after_adopt(via_ha)
             return message
 
         self._start(captured, "正在采用工程底图…", operation, completed)

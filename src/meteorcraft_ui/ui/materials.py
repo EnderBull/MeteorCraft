@@ -17,11 +17,11 @@ from PyQt5.QtWidgets import (
 
 from .import_dialog import ImportMaterialsDialog
 from .theme import TOKENS
-from .widgets import bind_glyph, frame, glyph_pixmap, label, scroll_area
+from .widgets import bind_glyph, frame, glyph_pixmap, label, scroll_area, set_action_height
 
 
-PURPOSES = {"base": "底图照片", "meteor": "流星照片", "unknown": "用途待确认"}
-USAGES = {"base": "底图", "meteor": "流星", "both": "底图＋流星"}
+PURPOSES = {"base": "底图照片", "ha": "Hα 照片", "meteor": "流星照片", "unknown": "用途待确认"}
+USAGES = {"base": "底图", "ha": "Hα", "meteor": "流星", "both": "底图＋流星"}
 ROLES = {"sky": "含天空", "mixed": "含天空（局部地景）", "ground": "纯地景"}
 ROLE_CHOICES = dict(ROLES, unclassified="待分类")
 FILTERS = {"all": "全部", "waiting": "待确认", "problem": "需处理", "disabled": "未参与"}
@@ -87,6 +87,7 @@ class Material:
     group_id: str = "ungrouped"
     group_name: str = ""
     source_problem: str = ""
+    ha_enabled: bool = True
 
     @classmethod
     def from_source(cls, source, groups=None):
@@ -123,6 +124,7 @@ class Material:
             _text(suggestion.get("suggested_role")),
             _text(suggestion.get("error")) or _text(suggestion.get("reason")),
             group_id=group_id, group_name=(groups or {}).get(group_id, ""),
+            ha_enabled=bool(source.get("ha_enabled", source.get("enabled", True))),
             source_problem=_text(source.get("error")),
         )
 
@@ -140,7 +142,7 @@ class Material:
 
     @property
     def waiting(self):
-        return self.usage not in USAGES or self.role not in ROLES
+        return self.usage not in USAGES or (self.usage != "ha" and self.role not in ROLES)
 
     @property
     def classification(self):
@@ -153,11 +155,13 @@ class Material:
     def belongs_to(self, purpose):
         if purpose == "unknown":
             return self.usage not in USAGES
-        return self.usage in (purpose, "both")
+        return self.usage == purpose or (self.usage == "both" and purpose in ("base", "meteor"))
 
     def participates(self, purpose):
         if not self.belongs_to(purpose) or purpose == "unknown":
             return None
+        if purpose == "ha":
+            return self.ha_enabled
         return self.base_enabled if purpose == "base" else self.meteor_enabled
 
     def matches(self, status, purpose):
@@ -424,7 +428,7 @@ def detail_group(title, *, expanded=True, hint="", summary=None):
     body = QWidget()
     body_layout = QVBoxLayout(body)
     body_layout.setContentsMargins(0, 0, 0, 0)
-    body_layout.setSpacing(6)
+    body_layout.setSpacing(8)
     layout.addWidget(body)
     body.setVisible(expanded)
     toggle.toggled.connect(body.setVisible)
@@ -433,6 +437,7 @@ def detail_group(title, *, expanded=True, hint="", summary=None):
 
 
 class MaterialInspector(QWidget):
+    ha_requested = pyqtSignal()
     usage_requested = pyqtSignal(str, str)
     role_requested = pyqtSignal(str, str)
     classify_requested = pyqtSignal(str)
@@ -450,20 +455,20 @@ class MaterialInspector(QWidget):
         box = QVBoxLayout(details)
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(8)
-        self.no_selection = label("选择列表中的照片查看详情。", "muted", wrap=True)
+        self.no_selection = label("选择列表中的照片查看详情。", "caption", wrap=True)
         box.addWidget(self.no_selection)
         self.empty_guide = QWidget()
         guide = QVBoxLayout(self.empty_guide)
         guide.setContentsMargins(0, 0, 0, 0)
-        guide.addWidget(label("导入素材后，可在此查看照片详情", "muted", wrap=True))
-        for number, step in enumerate(("导入底图或流星照片", "生成全景底图", "检测并合成流星"), 1):
+        guide.addWidget(label("导入素材后，可在此查看照片详情", "caption", wrap=True))
+        for number, step in enumerate(("导入底图、Hα 或流星照片", "生成全景底图", "检测并合成流星"), 1):
             line = QHBoxLayout()
             badge = label(str(number))
             badge.setObjectName("materialStepNumber")
             badge.setAlignment(Qt.AlignCenter)
             badge.setFixedSize(22, 22)
             line.addWidget(badge)
-            line.addWidget(label(step, "muted"), 1)
+            line.addWidget(label(step, "caption", wrap=True), 1)
             guide.addLayout(line)
         box.addWidget(self.empty_guide)
         self.preview = MaterialPreview()
@@ -471,10 +476,7 @@ class MaterialInspector(QWidget):
         self.retry_preview = QPushButton("重新读取预览")
         self.retry_preview.hide()
         box.addWidget(self.retry_preview)
-        self.metadata = QWidget()
-        fields = QVBoxLayout(self.metadata)
-        fields.setContentsMargins(0, 0, 0, 0)
-        fields.setSpacing(6)
+        self.metadata, fields = detail_group("照片信息")
         self.values = {}
         for name in ("文件", "尺寸", "用途", "类型", "状态"):
             row = QHBoxLayout()
@@ -500,7 +502,7 @@ class MaterialInspector(QWidget):
         box.addWidget(self.metadata)
 
         self.classification_card, classification = detail_group("分类确认")
-        self.classification_note = label(role="muted", wrap=True)
+        self.classification_note = label(role="caption", wrap=True)
         classification.addWidget(self.classification_note)
         self.role_choice = QComboBox()
         self.role_choice.setAccessibleName("照片类型")
@@ -531,21 +533,22 @@ class MaterialInspector(QWidget):
         self.usage_choice.currentIndexChanged.connect(self._update_edit_controls)
         controls_layout.addWidget(self.usage_choice)
         self.apply_usage = QPushButton("应用用途")
+        self.apply_usage.setProperty("role", "primary")
+        set_action_height(self.apply_usage)
         self.apply_usage.clicked.connect(self._request_usage)
         controls_layout.addWidget(self.apply_usage)
         box.addWidget(self.usage_card)
         box.addStretch()
-        outer.addWidget(scroll_area(details), 1)
 
+        outer.addWidget(scroll_area(details), 1)
         self.summary = label(role="caption", wrap=True)
         outer.addWidget(self.summary)
         self.next_action = QPushButton()
         self.next_action.setObjectName("materialNext")
-        self.next_action.setFixedHeight(TOKENS["action_height"])
+        set_action_height(self.next_action)
         self.next_action.setProperty("role", "primary")
         self.next_action.setEnabled(False)
         self.next_action.clicked.connect(self._request_next_page)
-        outer.addWidget(self.next_action)
         self._show_next_hint = True
         self.next_hint = label(role="caption", wrap=True)
         outer.addWidget(self.next_hint)
@@ -554,6 +557,7 @@ class MaterialInspector(QWidget):
         self.base_link.clicked.connect(self.panorama_requested.emit)
         self.base_link.hide()
         outer.addWidget(self.base_link)
+        outer.addWidget(self.next_action)
 
         self._material = None
         self._busy = False
@@ -570,10 +574,10 @@ class MaterialInspector(QWidget):
         self._material = material
         self.no_selection.setVisible(material is None)
         for widget in (self.preview, self.metadata, self.classification_note,
-                       self.role_choice, self.apply_role, self.usage_card):
+                       self.role_choice, self.apply_role):
             widget.setVisible(material is not None)
+        self.usage_card.setVisible(material is not None and purpose == "unknown")
         self.classification_card.hide()
-        self.usage_card.setVisible(purpose == "unknown" and material is not None)
         self.role_caption.hide()
         self.values["类型"].hide()
         if material is None:
@@ -639,7 +643,7 @@ class MaterialInspector(QWidget):
         can_process = not self._busy and self._purpose in ("base", "meteor") and self._participating > 0
         self.classify_button.setEnabled(can_process and self._purpose == "meteor")
         can_advance = (self._pending_classifications or self._purpose == "base"
-                       or self._purpose == "meteor")
+                       or self._purpose in ("ha", "meteor"))
         self.next_action.setEnabled(bool(can_advance) and self._participating > 0 and not self._busy)
         self.base_link.setVisible(False)
         self.base_link.setEnabled(not self._busy)
@@ -662,7 +666,9 @@ class MaterialInspector(QWidget):
 
     def _request_next_page(self):
         if self.next_action.isEnabled():
-            if self._pending_classifications:
+            if self._purpose == "ha":
+                self.ha_requested.emit()
+            elif self._pending_classifications:
                 self.review_requested.emit(self._purpose)
             else:
                 request = self.meteor_requested if self._purpose == "meteor" else self.panorama_requested
@@ -684,6 +690,8 @@ class MaterialInspector(QWidget):
         self.summary.setText(f"参与 {participating} 张  ·  需处理 {problems}")
         if purpose == "base":
             self.next_action.setText("选择底图类型 →" if self._base_step == "type" else "前往底图预览 →")
+        elif purpose == "ha":
+            self.next_action.setText("前往 Hα 对齐与叠加 →")
         elif purpose == "meteor":
             self.next_action.setText("前往流星处理 →")
         self.next_action.setVisible(purpose != "unknown" and participating > 0)
@@ -701,6 +709,8 @@ class MaterialInspector(QWidget):
                 hint = "先导入并勾选底图照片。"
             elif self._base_step == "type":
                 hint = "选择局部接片或 360° 全景。"
+        elif purpose == "ha":
+            hint = "" if self._participating else "先导入并勾选 Hα 照片。"
         elif not self._valid_meteor_base:
             hint = "可在流星处理页选择目标底图。"
         else:
@@ -748,11 +758,12 @@ class MaterialsPage(QWidget):
         tools = QHBoxLayout()
         tools.setSpacing(3)
         purpose_bar = frame("materialPurposeBar")
+        purpose_bar.setFixedHeight(TOKENS["toolbar_height"])
         purpose_row = QHBoxLayout(purpose_bar)
-        purpose_row.setContentsMargins(3, 3, 3, 3)
-        purpose_row.setSpacing(3)
+        purpose_row.setContentsMargins(3, 2, 3, 2)
+        purpose_row.setSpacing(2)
         self.purpose_buttons = self._build_buttons(
-            purpose_row, {key: PURPOSES[key] for key in ("base", "meteor")}, "base", self._change_purpose,
+            purpose_row, {key: PURPOSES[key] for key in ("base", "ha", "meteor")}, "base", self._change_purpose,
             exclusive=False, role="materialPurpose",
         )
         tools.addWidget(purpose_bar, 0, Qt.AlignVCenter)
@@ -861,7 +872,8 @@ class MaterialsPage(QWidget):
         self.empty_import_button = self._build_import_button()
         self.empty_import_button.setObjectName("emptyImportButton")
         self.empty_import_button.setProperty("role", "primary")
-        self.empty_import_button.setMinimumSize(168, 44)
+        self.empty_import_button.setMinimumWidth(168)
+        set_action_height(self.empty_import_button)
         stage.addWidget(self.empty_import_button, 0, Qt.AlignHCenter)
         stage.addStretch(58)
         self.stack.addWidget(self.empty)
@@ -1200,7 +1212,7 @@ class MaterialsPage(QWidget):
             else:
                 self.table.setCurrentIndex(QModelIndex())
         self.table.setColumnHidden(self.model.ROLE, True)
-        self.table.setColumnHidden(self.model.LOCATION, self._purpose == "base")
+        self.table.setColumnHidden(self.model.LOCATION, self._purpose in ("base", "ha"))
         self._selection_changed(self.table.currentIndex())
         self._update_material_actions()
         self.stack.setCurrentWidget(self.table if rows else self.empty)
@@ -1230,7 +1242,7 @@ class MaterialsPage(QWidget):
 
     def _selection_changed(self, current, previous=QModelIndex()):
         self._selected = self.model.rows[current.row()] if current.isValid() else None
-        self.inspector.set_material(self._selected, self._purpose, show_location=self._purpose != "base")
+        self.inspector.set_material(self._selected, self._purpose, show_location=self._purpose == "meteor")
         self.inspector.retry_preview.setVisible(bool(self._selected and self._selected.preview_error))
         self._request_preview()
 

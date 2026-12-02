@@ -23,7 +23,7 @@ class ImportMaterialsDialog(QDialog):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(32, 20, 32, 40)
         panel = frame("importMaterialsPanel")
-        panel.setFixedSize(560, 320)
+        panel.setFixedSize(640, 320)
         shadow = QGraphicsDropShadowEffect(panel)
         shadow.setBlurRadius(32)
         shadow.setOffset(0, 12)
@@ -47,20 +47,21 @@ class ImportMaterialsDialog(QDialog):
         body.addWidget(label("选择这批照片的用途", "caption"))
         body.addSpacing(20)
         cards = QHBoxLayout()
-        cards.setSpacing(16)
+        cards.setSpacing(10)
         self.choices = {}
         for key, glyph, title, description in (
-            ("base", "panorama", "底图照片", "用于拼接全景底图的星空与地景照片"),
-            ("meteor", "meteors", "流星照片", "含流星轨迹的照片，用于检测与合成"),
+            ("base", "panorama", "底图照片", "拼接星空与地景"),
+            ("ha", "ha", "Hα 照片", "对齐并叠加红色星云"),
+            ("meteor", "meteors", "流星照片", "检测并合成流星轨迹"),
         ):
-            card = _PurposeTile(glyph, title, description, width=248, height=148, lift_on_focus=False)
+            card = _PurposeTile(glyph, title, description, width=190, height=148, lift_on_focus=False)
             card.clicked.connect(lambda checked=False, value=key: self._choose(value))
             cards.addWidget(card)
             self.choices[key] = card
         body.addLayout(cards)
         body.addStretch()
         footer = QHBoxLayout()
-        footer.addWidget(label("支持 8／16 位 RGB TIFF · 原片只读", "homeFoot"), 1)
+        footer.addWidget(label("8／16 位 TIFF · Hα 支持灰度及 RGB · 原片只读", "homeFoot"), 1)
         cancel = QPushButton("取消")
         cancel.setAutoDefault(False)
         cancel.setFixedHeight(32)

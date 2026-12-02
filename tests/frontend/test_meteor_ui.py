@@ -50,6 +50,35 @@ class MeteorUiTests(unittest.TestCase):
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
         self.app.processEvents()
 
+    def test_stepper_boundaries_and_programmatic_navigation_transfer_focus(self):
+        window, page = self.window, self.page
+        window.set_materials({"sources": [source("a"), source("b")]})
+        window.activateWindow()
+        for button in (page.stepper.next, page.stepper.previous):
+            button.setFocus(Qt.TabFocusReason)
+            self.assertTrue(button.hasFocus())
+            QTest.mouseClick(button, Qt.LeftButton)
+            self.assertFalse(button.isEnabled())
+            self.assertTrue(page.canvas.hasFocus())
+            self.assertEqual(page.stepper.filename.text(), f"{page.source_id}.tif")
+            self.assertEqual(page.stepper.position.text(), "2 / 2" if page.source_id == "b" else "1 / 2")
+        QTest.keyClick(page.canvas, Qt.Key_F)
+        self.assertTrue(page.expanded)
+        QTest.keyClick(page.canvas, Qt.Key_F)
+        self.assertFalse(page.expanded)
+        QTest.keyClick(page.canvas, Qt.Key_F)
+        QTest.keyClick(page.canvas, Qt.Key_Escape)
+        self.assertFalse(page.expanded)
+        self.assertTrue(page.inspector.isAncestorOf(page.reference_button))
+        for key in ("panorama", "ha", "meteors", "export"):
+            previous = window._nav_buttons[window.current_page]
+            previous.setFocus(Qt.TabFocusReason)
+            self.assertTrue(previous.hasFocus())
+            window._navigate(key)
+            self.assertFalse(previous.hasFocus())
+            self.assertFalse(previous.property("keyboardFocus"))
+            self.assertTrue(window._nav_buttons[key].isChecked())
+
     def test_sky_mask_import_and_retry_without_manual_correction(self):
         from types import SimpleNamespace
         from PyQt5.QtWidgets import QPushButton
@@ -236,8 +265,8 @@ class MeteorUiTests(unittest.TestCase):
             self.assertEqual(list(request[0]), ["first", "b"])
             self.page.view_buttons["composite"].click()
             self.assertEqual(self.page.view, "composite")
-            controls = (self.page.previous_photo, self.page.photo_position, self.page.next_photo)
-            self.assertTrue(all(control.isHidden() for control in controls))
+            controls = (self.page.stepper.previous, self.page.stepper.position, self.page.stepper.next)
+            self.assertTrue(self.page.stepper.isHidden())
             key = self.page._preview_key()
             selected = self.page.source_id
             self.page.step_photo(1)
@@ -245,10 +274,10 @@ class MeteorUiTests(unittest.TestCase):
             self.assertEqual(self.page.source_id, selected)
             self.page.set_view("source")
             self.assertTrue(all(control.isVisible() for control in controls))
-            self.page.next_photo.click()
+            self.page.stepper.next.click()
             self.assertNotEqual(self.page.source_id, selected)
             self.page.show_composite()
-            self.assertTrue(all(control.isHidden() for control in controls))
+            self.assertTrue(self.page.stepper.isHidden())
             first["stitch_alignment"]["candidates"][0]["decision"] = "rejected"
             self.window.set_materials(json.loads(json.dumps(project)))
             self.assertEqual(self.page.view, "composite")
@@ -341,8 +370,8 @@ class MeteorUiTests(unittest.TestCase):
         cancelled = QSignalSpy(self.window.cancel_processing_requested)
         self.snapshot(state="", base=False)
         self.assertTrue(self.page.inspector.action.isEnabled())
-        self.assertFalse(self.page.inspector.panorama.isVisible())
-        self.assertEqual(self.page.inspector.action.text(), "选择流星底图")
+        self.assertTrue(self.page.reference_button.isHidden())
+        self.assertEqual(self.page.inspector.action.text(), "前往全景底图")
         self.snapshot(state="")
         self.page.inspector.action.click()
         self.assertEqual(len(detected), 1)
@@ -497,16 +526,15 @@ class MeteorUiTests(unittest.TestCase):
         self.app.processEvents()
         self.assertIn("检测失败", self.page.dialog.tree.topLevelItem(1).text(0))
         self.assertTrue(self.page.compact_action.isEnabled())
-        self.assertFalse(self.page.base_link.isVisible())
+        self.assertTrue(self.page.base_link.isVisible())
         self.assertTrue(self.page.compact_action.isVisible())
-        self.assertEqual(self.page.compact_action.text(), "选择流星底图")
-        self.assertIn("选择流星底图", self.page.base_link.text())
-        requested = QSignalSpy(self.page.reference_requested)
+        self.assertEqual(self.page.compact_action.text(), "前往全景底图")
+        self.assertEqual(self.page.base_link.text(), "前往全景底图")
         self.page.base_link.click()
-        self.assertEqual(len(requested), 1)
+        self.assertEqual(self.window.current_page, "panorama")
+        self.window._navigate("meteors")
         self.page.compact_action.click()
-        self.assertEqual(len(requested), 2)
-        self.assertEqual(self.window.current_page, "meteors")
+        self.assertEqual(self.window.current_page, "panorama")
         self.window._navigate("materials")
         self.window._materials._change_purpose("meteor")
         inspector = self.window._materials.inspector

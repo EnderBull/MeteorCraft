@@ -110,9 +110,15 @@ def export_final(project,output,background=True,progress=lambda text:None,cancel
             layer=tifffile.memmap(staging/names[1],shape=(h,w,4),extrasamples='unassalpha',**common);handles.append(layer)
             finished=tifffile.memmap(staging/names[2],shape=(h,w,channels),**alpha_args,**common);handles.append(finished)
             original=read_image(project['reference'])
+            from .ha_adoption import active_effect, effect_inputs, enhanced
+            effect = active_effect(project)
+            if effect:
+                signatures.update((stamp[0], stamp) for stamp in effect_inputs(effect))
             stage(progress, 5, '准备 300 DPI 底图…')
             for top in range(0,h,128):
                 check();tile=original[top:top+128]
+                if effect:
+                    tile = enhanced(tile, effect, (0, top, w, top + len(tile)))
                 base[top:top+128,: ,:3]=tile[:,:,:3] if info['base_encoding']=='srgb' else np.rint(linear_to_srgb(tile[:,:,:3]/65535)*65535).clip(0,65535).astype('uint16')
                 if channels==4:base[top:top+128,:,3]=tile[:,:,3] if tile.shape[2]==4 else 65535
             del original

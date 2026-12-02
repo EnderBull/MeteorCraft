@@ -13,14 +13,12 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import numpy as np
 import tifffile
 from PyQt5.QtTest import QTest
-from PyQt5.QtCore import QPoint, QPointF, Qt
-from PyQt5.QtGui import QWheelEvent
-from PyQt5.QtWidgets import QApplication
+from PyQt5.QtCore import QPointF, Qt
+from PyQt5.QtWidgets import QApplication, QHBoxLayout, QWidget
 
 from meteor_align import ha_image
 from meteorcraft_ui.qt_runtime import prepare_qt
 from meteorcraft_ui.ui.ha import HaPage
-from meteorcraft_ui.ui.ha_strip import COVERAGE, STATUS, check_rect, thumbnail_key
 from meteorcraft_ui.ui.ha_jobs import file_signature, manual_images, manual_region
 from meteorcraft_ui.ui.ha_view import ManualPairsDialog
 
@@ -30,25 +28,121 @@ class HaPageTests(unittest.TestCase):
     def setUpClass(cls):
         prepare_qt()
         cls.app = QApplication.instance() or QApplication([])
+        from meteorcraft_ui.ui.theme import apply_theme
+        apply_theme(cls.app)
 
     def setUp(self):
         self.page = HaPage()
-        self.page.resize(1100, 720)
-        self.page.show()
+        self.host = QWidget()
+        layout = QHBoxLayout(self.host)
+        layout.addWidget(self.page.stage, 1)
+        self.page.inspector.setFixedWidth(280)
+        layout.addWidget(self.page.inspector)
+        self.host.resize(1100, 720)
+        self.host.show()
+
+    def test_three_purposes_and_ha_inspector_fit_both_workspace_sizes_and_themes(self):
+        from PyQt5.QtWidgets import QScrollArea
+        from meteorcraft_ui.ui.window import MainWindow
+        from meteorcraft_ui.ui.theme import apply_theme
+        from meteorcraft_ui.ui.import_dialog import ImportMaterialsDialog
+        window = MainWindow()
+        window.allow_close = True
+        self.addCleanup(window.close)
+        self.addCleanup(apply_theme, self.app, "dark")
+        window.show_project("窄窗检查", "example.mcproj", False)
+        window.show()
+        # Offscreen Qt uses system captions; include the normal Windows caption buttons in the layout check.
+        window._workspace_controls.show()
+        dialog = ImportMaterialsDialog("ha", window)
+        for mode in ("dark", "light"):
+            apply_theme(self.app, mode)
+            for width, height in ((720,550), (1280,800)):
+                window.resize(width, height)
+                window._navigate("materials")
+                self.app.processEvents()
+                self.assertEqual(window.width(), width)
+                tabs = window._materials.purpose_buttons
+                self.assertEqual(list(tabs), ["base", "ha", "meteor"])
+                for tab in tabs.values():
+                    self.assertTrue(window._materials.rect().contains(tab.mapTo(window._materials, tab.rect().center())))
+                dialog.show()
+                self.app.processEvents()
+                self.assertLessEqual(dialog.width(), width)
+                self.assertEqual(len({tile.width() for tile in dialog.choices.values()}), 1)
+                dialog.hide()
+                window._navigate("ha")
+                self.app.processEvents()
+                page = window._ha
+                self.assertIs(window._stage_pages.currentWidget(), page.stage)
+                self.assertIs(window._inspector_pages.currentWidget(), page.inspector)
+                self.assertFalse(page.advanced_card.layout().itemAt(0).widget().isChecked())
+                self.assertGreater(page.canvas_stack.width(), 150)
+                self.assertEqual(list(page.preview_modes), ["emission", "composite"])
+                self.assertFalse(page.stepper.isVisible())
+                self.assertTrue(page.inspector.isAncestorOf(page.include_photo))
+                self.assertFalse(page.identity_button.isVisible())
+                self.assertFalse(page.zoom_bar.isVisible())
+                window.activateWindow()
+                self.app.processEvents()
+                page.go_panorama.setFocus()
+                QTest.keyClick(page.go_panorama, Qt.Key_F)
+                self.assertTrue(page.expanded)
+                self.assertFalse(window._inspector.isVisible())
+                self.assertFalse(window._sidebar.isVisible())
+                QTest.keyClick(page.go_panorama, Qt.Key_Escape)
+                self.assertFalse(page.expanded)
+                for stage in ("materials", "panorama", "ha", "meteors", "export"):
+                    window._navigate(stage)
+                    self.app.processEvents()
+                    self.assertEqual(window._inspector.isVisible(), width >= 880)
+                    if width < 880:
+                        window._drawer_button.click()
+                        self.app.processEvents()
+                        self.assertFalse(window._stage_pages.isVisible())
+                    else:
+                        self.assertEqual(window._inspector.width(), round(width * .21))
+                    inspector = window._inspector_pages.currentWidget()
+                    self.assertTrue(inspector.isVisible())
+                    if stage == "ha":
+                        self.assertEqual(inspector.findChild(QScrollArea).horizontalScrollBar().maximum(), 0)
+                        self.assertTrue(inspector.rect().contains(
+                            page.panorama_button.mapTo(inspector, page.panorama_button.rect().topRight())))
+                    save, save_as, drawer, undo, redo = window._header_actions
+                    self.assertEqual(undo.isVisible(), width >= 820)
+                    self.assertEqual(redo.isVisible(), width >= 820)
+                    if width >= 820:
+                        self.assertLess(undo.geometry().right(), redo.x())
+                        self.assertLess(redo.geometry().right(), save_as.x())
+                    self.assertLessEqual(save_as.geometry().right(), save.geometry().left())
+                    self.assertLessEqual(save.geometry().right(), window._workspace_controls.geometry().left())
+                    self.assertGreaterEqual(save_as.width(), save_as.fontMetrics().horizontalAdvance(save_as.text()))
+                    if drawer.isVisible():
+                        self.assertLess(drawer.geometry().right(), save_as.geometry().left())
+                export = window._export
+                if not export.inspector.isVisible():
+                    window._drawer_button.click()
+                    self.app.processEvents()
+                export.set_context(dict(stitch_group=True, ha_available=True, ha_only=True, has_meteors=False,
+                                        bits=16, percent=100, include_base=False))
+                for choice in export.ha_choices.values():
+                    self.assertTrue(choice.isVisible())
+                    self.assertGreaterEqual(choice.width(), choice.sizeHint().width())
+        dialog.close()
 
     def tearDown(self):
         if self.page.busy:
             self.page.cancel()
             self._wait()
-        self.page.close()
-        self.page.deleteLater()
+        self.host.close()
+        self.host.deleteLater()
         self.app.processEvents()
 
     def _wait(self):
         timeout = monotonic() + 10
         while self.page.busy and monotonic() < timeout:
             QTest.qWait(10)
-        self.assertFalse(self.page.busy, self.page.status.text())
+        self.assertFalse(self.page.busy, self.page.activity_hint.text())
 
     def test_fixed_canvas_import_preview_and_exports(self):
         with TemporaryDirectory() as directory:
@@ -68,35 +162,47 @@ class HaPageTests(unittest.TestCase):
             saved = []
             self.page.state_changed.connect(lambda state: saved.append(json.loads(json.dumps(state))))
             self.page.set_context(project, {"layers": 3, "settings": "无效"}, None, files_dir=files)
-            self.assertEqual(self.page.strip.count(), 0)
+            self.assertIsNone(self.page._current_layer())
 
-            with patch("meteorcraft_ui.ui.ha.QFileDialog.getOpenFileName", return_value=(str(base_path), "")):
-                self.page.external_button.click()
-                self._wait()
+            base_binding = {"kind": "external", "path": str(base_path), "signature": file_signature(base_path)}
+            self.page.set_context(project, {"base": base_binding}, None, files_dir=files)
+            self.app.processEvents()
+            self._wait()
+            self.assertTrue(self.page.image.isVisible())
+            self.assertTrue(self.page.base_label.isVisible())
+            self.assertTrue(self.page.skip_button.isVisible())
             self.assertIn("40 × 32", self.page.base_label.text())
 
             with patch("meteorcraft_ui.ui.ha.QFileDialog.getOpenFileNames",
                        return_value=([str(wrong), str(source), str(extra)], "")):
                 self.page.add_button.click()
-            self.page.identity_button.click()
+            stepper = self.page.stepper
+            self.page.preview_modes["emission"].click()
+            self._wait()
+            for i, path in enumerate((wrong, source, extra)):
+                if i:
+                    stepper.next.click()
+                    self._wait()
+                self.assertEqual(self.page._overview[1], "raw")
+                self.assertEqual(stepper.filename.text(), path.name)
+                self.page.identity_button.click()
+                self._wait()
             self.page.register_button.click()
             self._wait()
-            strip = self.page.strip
-            self.assertEqual(strip.item(0).data(STATUS), "处理失败")
-            self.assertEqual(strip.item(1).data(STATUS), "已配准")
-            self.assertEqual(strip.item(1).data(COVERAGE), "100.0%")
-            self.assertEqual(len(self.page.image._coverage_paths), 2)
-            outer, inner = [path.boundingRect() for path in self.page.image._coverage_paths]
-            self.assertTrue(outer.contains(inner))
-            self.assertGreater(outer.left(), 0)
-            selected = self.page._selected_rows()
-            strip.scrollToItem(strip.item(2))
-            QTest.mouseClick(strip.viewport(), Qt.LeftButton, pos=check_rect(strip.visualItemRect(strip.item(2))).center())
-            self.assertEqual(strip.item(2).checkState(), Qt.Unchecked)
-            self.assertEqual(self.page._selected_rows(), selected)
-
-            strip.clearSelection()
-            strip.setCurrentRow(1)
+            self.assertEqual(self.page._overview[1], "emission")
+            self.assertTrue(stepper.isVisible())
+            self.assertTrue(self.page.identity_button.isVisible())
+            self.assertAlmostEqual(self.page.zoom_bar.geometry().center().x(),
+                                   self.page.canvas_stack.geometry().center().x(), delta=2)
+            self.assertEqual([row["status"] for row in self.page._state["layers"]], ["failed", "ready", "ready"])
+            self.assertEqual(stepper.status.text(), "已配准")
+            self.assertEqual(len(self.page.image._coverage_paths), 1)
+            self.assertGreater(self.page.image._coverage_paths[0].boundingRect().left(), 0)
+            self.page.include_photo.click()
+            self.assertFalse(self.page._current_layer()["include"])
+            stepper.previous.click()
+            self._wait()
+            self.assertIn("100.0%", self.page.detail_label.text())
             self.page.blink_button.click()
             self._wait()
             self.assertTrue(self.page._blink_timer.isActive())
@@ -106,6 +212,7 @@ class HaPageTests(unittest.TestCase):
             self.assertFalse(self.page._blink_timer.isActive())
             self.assertEqual(len(self.page.image._coverage_paths), 1)
 
+            self.page.advanced_card.layout().itemAt(0).widget().click()
             self.page.sample_button.click()
             self.page.image.point_selected.emit(.2, .2)
             self.page.image.point_selected.emit(.8, .8)
@@ -114,18 +221,22 @@ class HaPageTests(unittest.TestCase):
             self.assertIsNone(saved[-1]["settings"]["region"])
             self.assertEqual(len(self.page.image._background_samples), 2)
 
-            strip.setCurrentRow(2)
+            stepper.next.click()
+            self._wait()
             self.assertFalse(self.page.image._background_samples)
             self.page.sample_button.click()
             self.page.image.point_selected.emit(.05, .1)
-            self.assertIn("覆盖范围内", self.page.status.text())
+            self.assertIn("覆盖范围内", self.page.activity_hint.text())
             self.page.image.point_selected.emit(.4, .4)
             self.assertEqual(saved[-1]["layers"][2]["background_samples"], [[16, 12]])
             self.page.clear_samples_button.click()
             self.assertEqual(saved[-1]["layers"][2]["background_samples"], [])
             self.assertEqual(saved[-1]["layers"][1]["background_samples"], [[8, 6], [31, 25]])
-            strip.setCurrentRow(1)
+            stepper.previous.click()
+            self._wait()
 
+            self.page.preview_modes["composite"].click()
+            self._wait()
             self.page.region_button.click()
             self.page.image.point_selected.emit(0, 0)
             self.page.image.point_selected.emit(.5, .5)
@@ -135,10 +246,11 @@ class HaPageTests(unittest.TestCase):
                 self._wait()
                 preview.assert_called_once()
                 self.assertEqual(preview.call_args.kwargs["background_samples"], [[[8, 6], [31, 25]]])
-            self.assertEqual(self.page.preview_status.text(), "合成效果预览")
+            self.assertEqual(self.page._overview[1], "composite")
             self.assertEqual(len(self.page.image._coverage_paths), 1)
             self.assertIsNotNone(self.page.image._crop_overlay)
             composite_preview = self.page._overview[0]
+            self.page.image.original_pixels()
             self.page.image.zoom(2)
             self.page.image.centerOn(QPointF(26, 20))
             view_center = self.page.image.mapToScene(self.page.image.viewport().rect().center())
@@ -146,40 +258,55 @@ class HaPageTests(unittest.TestCase):
 
             with (patch.object(ha_image, "preview_views", wraps=ha_image.preview_views) as preview,
                   patch.object(ha_image, "preview_composite", wraps=ha_image.preview_composite) as single):
-                self.page.preview_modes["base"].click()
+                self.page.image.setFocus()
+                QTest.keyPress(self.page.image, Qt.Key_Space)
                 self.assertFalse(self.page.busy)
-                self.assertTrue(self.page.preview_modes["base"].isChecked())
+                self.assertTrue(self.page.preview_modes["composite"].isChecked())
+                self.assertTrue(self.page._comparing)
+                self.assertEqual(self.page.image._pixmap.pixmap().cacheKey(), self.page._preview_cache["base"][1].cacheKey())
                 self.assertIsNone(self.page.image._crop_overlay)
-                self.page.preview_modes["composite"].click()
+                QTest.keyRelease(self.page.image, Qt.Key_Space)
+                self.assertEqual(self.page.image.mapToScene(self.page.image.viewport().rect().center()), view_center)
+                self.assertEqual(self.page._overview[1], "composite")
+                self.assertEqual(self.page.image._pixmap.pixmap().cacheKey(), composite_preview.cacheKey())
                 self.assertIs(self.page._overview[0], composite_preview)
                 self.page.preview_modes["emission"].click()
                 self.assertFalse(self.page.busy)
-                self.assertEqual(self.page.preview_status.text(), "仅看星云预览")
+                self.assertEqual(self.page._overview[1], "emission")
                 cloud = self.page._overview[0].toImage().pixelColor(3, 3)
                 self.assertGreater(cloud.red(), cloud.green())
                 self.page.preview_button.click()
                 self.assertFalse(self.page.busy)
-                self.assertEqual(self.page.image.mapToScene(self.page.image.viewport().rect().center()), view_center)
+                center = self.page.image.mapToScene(self.page.image.viewport().rect().center())
+                self.assertAlmostEqual(center.x(), view_center.x(), delta=.5)
+                self.assertAlmostEqual(center.y(), view_center.y(), delta=.5)
                 self.assertEqual(self.page.image.transform(), view_transform)
                 preview.assert_not_called()
                 single.assert_not_called()
 
+            self.page.image.setFocus()
+            QTest.keyClick(self.page.image, Qt.Key_1)
+            self.assertEqual(self.page.zoom_bar.scale.text(), "100%")
+            self.page.zoom_bar.plus.click()
+            self.assertEqual(self.page.zoom_bar.scale.text(), "120%")
+            QTest.keyClick(self.page.image, Qt.Key_0)
+            self.assertTrue(self.page.image._fit)
             self.assertEqual(saved[-1]["settings"]["region"], [0, 0, 21, 17])
 
-            with (patch("meteorcraft_ui.ui.ha.QFileDialog.getExistingDirectory", return_value=str(root)),
-                  patch.object(ha_image, "export_composite", wraps=ha_image.export_composite) as export):
-                self.page.export_layers_button.click()
-                self._wait()
-                self.page.export_composite_button.click()
-                self._wait()
+            from meteorcraft_ui.backend.ha_output import compose, export_layers
+            ready = self.page._ready_layers()
+            rows = export_layers(base_path, ready, root, lambda: False, lambda text: None)
+            with patch.object(ha_image, "export_composite", wraps=ha_image.export_composite) as export:
+                composed = compose(base_path, [row for row in ready if row["include"]],
+                                   self.page._state["settings"], lambda: False, root)
                 self.assertNotIn("view", export.call_args.kwargs)
                 self.assertEqual(export.call_args.kwargs["background_samples"], [[[8, 6], [31, 25]]])
             self.assertEqual(len(list(root.glob("*_Ha_对齐.tif"))), 2)
-            aligned = tifffile.imread(saved[-1]["layers"][1]["output"])
+            aligned = tifffile.imread(rows[0]["output"])
             np.testing.assert_array_equal(aligned[:, :, 0], signal)
             np.testing.assert_array_equal(aligned[:, :, 1:3], 0)
             np.testing.assert_array_equal(aligned[:, :, 3], 65535)
-            composite = tifffile.imread(saved[-1]["composite"])
+            composite = tifffile.imread(composed)
             self.assertGreater(composite[2, 2, 0], base[2, 2, 0])
             np.testing.assert_array_equal(composite[20:, 25:], base[20:, 25:])
             np.testing.assert_array_equal(tifffile.imread(base_path), base)
@@ -195,12 +322,16 @@ class HaPageTests(unittest.TestCase):
             self.app.processEvents()
             self._wait()
             self.assertIsNotNone(self.page._overview)
+            self.page.preview_modes["emission"].click()
+            self._wait()
+            stepper.next.click()
+            self._wait()
             self.assertEqual(self.page.image._coverage_paths[0].boundingRect().width(), 1)
-            self.assertEqual(strip.item(1).data(COVERAGE), "100.0%")
-            self.assertEqual(strip.item(2).checkState(), Qt.Unchecked)
+            self.assertIn("100.0%", self.page.detail_label.text())
+            self.assertFalse(self.page._state["layers"][2]["include"])
             self.assertFalse(self.page.suppress_background.isChecked())
             self.assertEqual(self.page._state["layers"][1]["background_samples"], [[8, 6], [31, 25]])
-            self.assertTrue(self.page.export_composite_button.isEnabled())
+            self.assertTrue(self.page.go_export.isEnabled())
 
     def test_preview_cache_invalidates_for_changed_settings_and_files(self):
         with TemporaryDirectory() as directory:
@@ -222,76 +353,75 @@ class HaPageTests(unittest.TestCase):
             self.app.processEvents()
             self._wait()
             with patch.object(ha_image, "preview_views", wraps=ha_image.preview_views) as preview:
-                self.page.preview_modes["base"].click()
+                self.assertTrue(self.page.preview_modes["composite"].isChecked())
                 self.assertFalse(self.page.busy)
                 preview.assert_not_called()
                 self.page.preview_modes["emission"].click()
                 self._wait()
-                self.assertEqual(preview.call_count, 1)
+                preview.assert_not_called()
                 self.page.strength.setValue(50)
                 self.page.preview_button.click()
                 self._wait()
-                self.assertEqual(preview.call_count, 2)
+                self.assertEqual(preview.call_count, 1)
                 self.assertEqual(preview.call_args.kwargs["strength"], .5)
 
                 tifffile.imwrite(mask, np.zeros((32, 40), np.uint16))
                 self.page.preview_button.click()
                 self._wait()
-                self.assertEqual(preview.call_count, 3)
+                self.assertEqual(preview.call_count, 2)
                 self.assertEqual(self.page._overview[0].toImage().pixelColor(3, 3).red(), 0)
 
                 tifffile.imwrite(source, np.zeros((32, 40), np.uint8))
                 self.page.preview_modes["composite"].click()
                 self._wait()
-                self.assertEqual(self.page.preview_status.text(), "原底图预览")
-                self.assertFalse(self.page.preview_modes["emission"].isEnabled())
+                self.assertEqual(self.page._overview[1], "base")
+                self.assertTrue(self.page.preview_modes["emission"].isEnabled())
                 self.assertNotIn("composite", self.page._preview_cache)
-                self.assertEqual(preview.call_count, 3)
+                self.assertEqual(preview.call_count, 2)
 
                 tifffile.imwrite(base, rgb.astype(np.uint8), photometric="rgb")
                 self.page.preview_button.click()
                 self.assertFalse(self.page._preview_cache)
-                self.assertIn("重新选择", self.page.status.text())
+                self.assertIn("重新选择", self.page.activity_hint.text())
 
-    def test_filmstrip_scrolls_and_uses_the_same_emission_for_red_and_gray(self):
+    def test_stepper_shows_raw_photos_without_base_and_removes_only_current_photo(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             self.page.set_context(root / "test.mcproj", {}, None)
-            y, x = np.mgrid[:100, :160]
-            signal = (1200 + 16000 * np.exp(-((x-100)/24)**2 - ((y-51)/15)**2)).astype(np.uint16)
-            signal[12:14, 10:12] = 65535
-            rgb = np.stack((signal, np.full_like(signal, 50000), np.full_like(signal, 32000)), axis=-1)
-            paths = [root / f"panel-{i}.tif" for i in range(9)]
-            for i, path in enumerate(paths):
-                tifffile.imwrite(path, rgb if i == 1 else signal, photometric="rgb" if i == 1 else "minisblack")
-            self.page._import_layers(paths)
-            strip = self.page.strip
-            keys = [thumbnail_key(strip.model().index(i, 0)) for i in (0, 1)]
-            deadline = monotonic()+6
-            while not all(strip.loader.get(k) for k in keys) and monotonic() < deadline:
-                QTest.qWait(20)
-            variants = [strip.loader.get(k) for k in keys]
-            self.assertTrue(all(variants))
-            normal, muted = (p.toImage() for p in variants[0])
-            self.assertEqual(normal, variants[1][0].toImage())
-            cloud = (round(normal.width()*.625), round(normal.height()*.51))
-            red = normal.pixelColor(*cloud)
-            dim = muted.pixelColor(*cloud)
-            self.assertGreater(red.red(), red.green()+45)
-            self.assertLess(dim.red()-dim.green(), (red.red()-red.green())*.2)
-            self.assertLess(dim.value(), red.value()*.65)
-            self.assertEqual(strip.visualItemRect(strip.item(8)).y(), strip.visualItemRect(strip.item(0)).y())
-            bar = strip.horizontalScrollBar()
-            bar.setValue(0)
-            wheel = QWheelEvent(QPointF(20, 20), QPointF(20, 20), QPoint(), QPoint(0, -120),
-                                Qt.NoButton, Qt.NoModifier, Qt.ScrollUpdate, False)
-            QApplication.sendEvent(strip.viewport(), wheel)
-            self.assertGreater(bar.value(), 0)
-            strip.setCurrentRow(8)
-            strip.scrollToItem(strip.item(8))
-            QTest.keyClick(strip, Qt.Key_Space)
-            self.assertFalse(self.page._state["layers"][8]["include"])
-            self.page.set_context(None, {}, None)
+            gray, rgb = root / "gray.tif", root / "rgb.tif"
+            tifffile.imwrite(gray, np.full((13, 21), 32768, np.uint16))
+            tifffile.imwrite(rgb, np.full((9, 15, 3), (90, 60, 30), np.uint8), photometric="rgb")
+            stage_height = self.page.canvas_stack.height()
+            self.page._import_layers([gray, rgb])
+            self.assertEqual(self.page.canvas_stack.height(), stage_height)
+            self.assertTrue(self.page.preview_modes["emission"].isEnabled())
+            self.page.preview_modes["emission"].click()
+            self._wait()
+            stepper = self.page.stepper
+            self.assertTrue(stepper.isVisible())
+            self.assertEqual(stepper.position.text(), "1 / 2")
+            self.assertEqual(stepper.status.text(), "待配准")
+            image = self.page.image._pixmap.pixmap().toImage()
+            self.assertEqual((image.width(), image.height()), (21, 13))
+            self.assertEqual(image.pixelColor(3, 2).red(), 128)
+            stepper.next.click()
+            self._wait()
+            self.assertEqual(stepper.filename.text(), rgb.name)
+            self.assertEqual(stepper.position.text(), "2 / 2")
+            self.assertFalse(stepper.next.isEnabled())
+            image = self.page.image._pixmap.pixmap().toImage()
+            self.assertEqual((image.width(), image.height()), (15, 9))
+            self.assertGreater(image.pixelColor(3, 2).red(), image.pixelColor(3, 2).blue())
+            self.page.include_photo.click()
+            self.assertFalse(self.page._current_layer()["include"])
+            self.page.remove_button.click()
+            self._wait()
+            self.assertEqual(stepper.filename.text(), gray.name)
+            self.assertTrue(self.page.include_photo.isChecked())
+            self.page.remove_button.click()
+            self.assertFalse(stepper.isVisible())
+            self.assertTrue(self.page.empty_canvas.isVisible())
+            self.assertEqual(self.page.canvas_stack.height(), stage_height)
 
     def test_manual_point_is_taken_from_native_pixel_crop(self):
         with TemporaryDirectory() as directory:

@@ -11,6 +11,47 @@ from meteor_align.project import signature
 
 
 class NativeHaCanvasTests(unittest.TestCase):
+    def test_interactive_base_uses_verified_preview_without_native_render(self):
+        from meteorcraft_ui.application.ha import project_signature
+        from meteorcraft_ui.backend.ha_output import resolve_base
+        with TemporaryDirectory() as tmp:
+            preview = Path(tmp) / "preview.tif"
+            tifffile.imwrite(preview, np.zeros((16, 24, 3), np.uint8), photometric="rgb")
+            record = dict(image=str(preview), image_signature=signature(preview), native_size=[61, 41])
+            base = dict(kind="project", signature=project_signature(record))
+            with patch.object(ha_reference, "project_base", side_effect=AssertionError("full render")):
+                self.assertEqual(resolve_base(base, record, tmp, lambda: False, None), preview)
+                preview.write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, "变化"):
+                    resolve_base(base, record, tmp, lambda: False, None)
+
+    def test_alignment_at_export_scale_uses_native_pixel_centres(self):
+        from meteor_align.ha_registration import inverse_map
+        model = dict(kind="output_grid", grid=[2.4, [.3, -.2]], native={"kind": "identity"})
+        y, x = np.mgrid[8:14, 12:22]
+        sx, sy = inverse_map(model, x, y)
+        np.testing.assert_allclose(sx, x*2.4 + .3)
+        np.testing.assert_allclose(sy, y*2.4 - .2)
+
+    def test_export_keeps_previously_adopted_native_gain_plane(self):
+        from PIL import ImageCms
+        from meteor_align import ha_recipe
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base, gain, output = (root / name for name in ("base.tif", "gain.tif", "ha.tif"))
+            pixels = np.full((16, 24, 4), 9000, np.uint16)
+            pixels[..., 3] = 65535
+            profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+            tifffile.imwrite(base, pixels, photometric="rgb", extrasamples="unassalpha", iccprofile=profile)
+            plane = np.zeros((16, 24), np.uint16)
+            plane[:8] = 65535
+            tifffile.imwrite(gain, plane)
+            effect = dict(plane=signature(gain), size=[24, 16], grid=[1, [0, 0]])
+            ha_recipe.write_rgb(base, output, effect, (24, 16), (1, [0, 0]), root, 16, lambda: False)
+            expected = pixels.copy()
+            expected[:8, :, 0] = 65535
+            np.testing.assert_array_equal(tifffile.imread(output), expected)
+
     def test_adopted_crop_and_sky_mask_share_native_grid(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

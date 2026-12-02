@@ -111,6 +111,7 @@ class MeteorController(QtCore.QObject):
             "reference": project.get("reference"),
             "review": metadata.get("meteor_review"),
             "base": metadata.get("selected_reference"),
+            "ha_adoption": metadata.get("ha_adoption"),
             "stale": metadata.get("material_stale"),
             "manual": [(source.get("id"), source.get("polygons"), source.get("polygons_enabled"),
                         source.get("expansion_px"), source.get("feather_px"))

@@ -7,14 +7,15 @@ from pathlib import Path
 def replace_material_path(backend, source, path, sources):
     """Check TIFF geometry and current selection bounds before binding the new path."""
     signature = backend.signature(path)
-    scanned = backend.scan_materials([path])
+    options = {"allow_ha": True} if source.get("usage") == "ha" else {}
+    scanned = backend.scan_materials([path], **options)
     if scanned["issues"]:
         raise ValueError(scanned["issues"][0]["reason"])
     new = scanned["items"][0]
     size = [new["width"], new["height"]]
     old = Path(source["path"])
     if old.is_file():
-        previous = backend.scan_materials([old])
+        previous = backend.scan_materials([old], **options)
         if previous["issues"]:
             raise ValueError(f"无法核对原照片尺寸：{previous['issues'][0]['reason']}")
         item = previous["items"][0]

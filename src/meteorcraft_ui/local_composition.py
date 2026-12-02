@@ -203,9 +203,10 @@ class LocalComposition(QtCore.QObject):
                     seams.report = dict(seams.report)
                     seams.bind(composition)
                     save_preview_ownership(session,record,seams,composition,tiff)
-            session.store_stitch_preview(record)
-            session.set_panorama_parameters({**{key:values[key] for key in ("yaw","pitch","roll")},
-                "framing":{key:values[key] for key in framing.DEFAULT if key not in ("yaw","pitch","roll")}})
+            with session.edit():
+                session.store_stitch_preview(record)
+                session.set_panorama_parameters({**{key:values[key] for key in ("yaw","pitch","roll")},
+                    "framing":{key:values[key] for key in framing.DEFAULT if key not in ("yaw","pitch","roll")}})
             self.record,s.frame_record = record,record
             s.composition,s.preview_tiff,s.preview_image,s.preview_seams = composition,tiff,image,seams
             s.native_size = tuple(record["native_size"])

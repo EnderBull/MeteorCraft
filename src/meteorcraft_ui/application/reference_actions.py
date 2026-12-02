@@ -8,6 +8,7 @@ from pathlib import Path
 import tifffile
 
 from .calibration_actions import _check_current
+from .ha import shared_state
 from .meteors import clear_applied, review_for, with_review
 from .panorama import signatures_current
 from ..backend.preparation import _contained_path, _file_identity, _json, _plain_path, mapping
@@ -198,6 +199,8 @@ def apply(session, captured, record, model=None):
                 changed = with_review(changed, clear_applied({
                     **review, "status": "stale", "reason": "共同底图已切换，请重新检测流星。",
                 }))
+            if metadata.get("ha"):
+                changed[META]["ha"] = shared_state(changed)
             return changed
 
         if active.loaded.get("reference") == record["image"] and active.loaded.get("reference_astrometry") == model:
@@ -276,7 +279,10 @@ def apply_internal_update(session, captured, new, sources, *, verified_inputs=()
                 keys, patch = changes[row["id"]]
                 updated.append({**{k:v for k,v in row.items() if k not in keys}, **deepcopy(patch)})
             metadata = {**document[META], FIELD: deepcopy(new), "generated_reference": deepcopy(new)}
-            return {**document, META: metadata, "reference": new["image"], "sources": updated}
+            changed = {**document, META: metadata, "reference": new["image"], "sources": updated}
+            if metadata.get("ha"):
+                metadata["ha"] = shared_state(changed)
+            return changed
 
         active.original, active.loaded = update(active.original), update(active.loaded)
         active.meteor_token, active.export_token = object(), object()

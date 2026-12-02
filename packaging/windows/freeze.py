@@ -15,7 +15,7 @@ from packaging.utils import canonicalize_name
 
 REPO = Path(__file__).resolve().parents[2]
 RECIPE = Path(__file__).resolve().parent
-VERSION = "1.1.3"
+VERSION = "1.2.0"
 HUGIN_SHA = "045e304ad231cd6db6836f4395940ca65ab67f0d5d9d6bbee936ff0782a611f6"
 
 
@@ -222,7 +222,9 @@ def freeze(destination):
                     str(destination / "recipe/Launcher.cs"), str(assembly_info)], check=True)
     subprocess.run([str(runtime / "python.exe"), "-I", "-B", "-c",
                     "from meteorcraft_ui.app import ProjectController; import meteor_align.project, "
-                    "meteor_align.desktop_stitch, meteor_align.auto_target_sky, meteor_align.stitch_meteor, rawpy"],
+                    "meteor_align.desktop_stitch, meteor_align.auto_target_sky, meteor_align.stitch_meteor, "
+                    "meteor_align.ha_panorama, meteor_align.ha_recipe, meteor_align.ha_adoption, "
+                    "meteorcraft_ui.application.edit_history, rawpy"],
                    cwd=app, check=True)
     subprocess.run([str(runtime / "python.exe"), "-I", "-B", "-c",
                     "import imagecodecs as codecs\n"

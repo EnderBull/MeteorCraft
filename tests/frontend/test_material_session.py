@@ -34,6 +34,43 @@ class MaterialSessionTest(unittest.TestCase):
         tifffile.imwrite(path, pixels, photometric="rgb")
         return path
 
+    def test_ha_grayscale_and_independent_layer_participation(self):
+        self.session.create("Hα", self.directory)
+        files = []
+        for dtype in (np.uint8, np.uint16):
+            path = self.directory / (dtype.__name__ + ".tif")
+            tifffile.imwrite(path, np.full((12, 16), 80, dtype))
+            files.append(path)
+        self.assertEqual(len(self.session.scan_materials(files)["issues"]), 2)
+        report = self.session.apply_material_import(self.session.scan_materials(files, allow_ha=True),
+                                                    "ha", self.session.material_token)
+        self.assertEqual(report["added"], 2)
+        first = report["affected_ids"][0]
+        state = self.session.project["meteorcraft_ui"]["ha"]
+        state["layers"][0].update(pairs=[{"source":[1,2],"target":[3,4]}], background_samples=[[4,5]])
+        self.session.set_ha_state(state)
+        self.session.set_material_enabled(first, "ha", False)
+        row = self.session.project["meteorcraft_ui"]["ha"]["layers"][0]
+        self.assertFalse(row["include"])
+        self.assertEqual(row["pairs"], state["layers"][0]["pairs"])
+        moved = self.directory / "重关联.tif"
+        files[0].rename(moved)
+        self.session.relink_material(first, moved)
+        row = self.session.project["meteorcraft_ui"]["ha"]["layers"][0]
+        self.assertEqual(row["path"], str(moved))
+        self.assertEqual(row["background_samples"], [[4,5]])
+        tifffile.imwrite(moved, np.full((12, 16), 14000, np.uint16))
+        self.session.apply_material_import(self.session.scan_materials([moved], allow_ha=True),
+                                            "ha", self.session.material_token)
+        layer = self.session.project["meteorcraft_ui"]["ha"]["layers"][0]
+        self.assertEqual(layer["status"], "pending")
+        self.assertEqual(layer["signature"], [moved.stat().st_size, moved.stat().st_mtime_ns])
+        self.assertEqual(layer["pairs"], row["pairs"])
+        self.assertFalse(layer["include"])
+        self.session.remove_from_material_purpose([first], "ha")
+        self.assertEqual(len(self.session.project["meteorcraft_ui"]["ha"]["layers"]), 1)
+        self.assertTrue(moved.is_file())
+
     def test_batch_import_roles_and_legacy_round_trip(self):
         existing = self.write_rgb("旧/星空.tif")
         same_name = self.write_rgb("新/星空.TIFF", np.uint16)

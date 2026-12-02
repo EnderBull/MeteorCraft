@@ -10,14 +10,15 @@ import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt5.QtCore import QPoint, Qt
-from PyQt5.QtGui import QColor, QPalette
-from PyQt5.QtWidgets import QApplication, QComboBox, QFrame, QMenu, QPushButton, QStyle, QStyleOptionButton
+from PyQt5.QtCore import QPoint, QRect, Qt
+from PyQt5.QtGui import QColor, QImage, QPalette
+from PyQt5.QtWidgets import QApplication, QComboBox, QFrame, QLabel, QMenu, QPushButton, QStyle, QStyleOptionButton
 
 from meteorcraft_ui.qt_runtime import prepare_qt
 from meteorcraft_ui.ui.import_dialog import ImportMaterialsDialog
 from meteorcraft_ui.ui.meteors import MeteorCanvas
 from meteorcraft_ui.ui.theme import TOKENS, apply_theme
+from meteorcraft_ui.ui.widgets import CanvasStage
 from meteorcraft_ui.ui.window import MainWindow
 
 
@@ -68,6 +69,179 @@ class ThemeUiTests(unittest.TestCase):
         self.app = QApplication.instance() or QApplication([])
         apply_theme(self.app, "dark")
         self.addCleanup(apply_theme, self.app, "dark")
+
+    def test_workspace_geometry_and_type_in_both_themes(self):
+        window = MainWindow()
+        window.allow_close = True
+        self.addCleanup(window.close)
+        window.show_project("画布检查", "example.mcproj", False)
+        window.set_materials({"sources": [{"id": "base", "path": "base.tif", "usage": "base",
+                                          "content_role": "sky"}]})
+        window.show()
+        materials, pano, ha, meteors, export = (
+            window._materials, window._panorama, window._ha, window._meteors, window._export)
+        pages = {
+            "panorama": (pano.toolbar, pano.view.empty_state, pano.hint, pano.materials),
+            "ha": (ha.toolbar, ha.empty_canvas, ha.panorama_hint, ha.panorama_button),
+            "meteors": (meteors.toolbar.parentWidget(), meteors.canvas.stack.widget(1),
+                        meteors.inspector.action_hint, meteors.inspector.action),
+            "export": (export.toolbar, export.empty_overlay, export.hint, export.action),
+        }
+
+        def bounds(widget):
+            return QRect(widget.mapTo(window, QPoint()), widget.size())
+
+        for mode in ("dark", "light"):
+            apply_theme(self.app, mode)
+            for width, height in ((720, 550), (1280, 800)):
+                window.resize(width, height)
+                frames, overlays, imports, titles = [], [], [], []
+                for key in ("materials", *pages):
+                    with self.subTest(mode=mode, width=width, page=key):
+                        window._navigate(key)
+                        self.app.processEvents()
+                        if key in pages:
+                            toolbar, empty, hint, action = pages[key]
+                            stage = window._stage_pages.currentWidget().findChild(CanvasStage)
+                            self.assertEqual(toolbar.height(), TOKENS["toolbar_height"])
+                            self.assertEqual(bounds(stage).top() - bounds(toolbar).bottom() - 1, 8)
+                            frames.append(bounds(stage))
+                            self.assertTrue(empty.isVisible())
+                            overlays.append(bounds(empty))
+                            self.assertEqual(bounds(empty).top(), bounds(stage).top() + stage.body.contentsMargins().top())
+                            self.assertFalse(any(b.text() == "展开画布" for b in stage.findChildren(QPushButton)))
+                            self.assertTrue(empty.hint.wordWrap())
+                            self.assertEqual(empty.hint.property("role"), "muted")
+                            self.assertEqual(empty.hint.alignment(), Qt.AlignCenter)
+                            self.assertEqual(empty.hint.font().pixelSize(), TOKENS["font_md"])
+                            self.assertEqual(empty.icon.height(), 40)
+                            self.assertLess(bounds(empty.icon).bottom(), bounds(empty.hint).top())
+                            self.assertTrue(bounds(empty).contains(bounds(empty.hint)))
+                        if key in ("ha", "meteors"):
+                            modes = toolbar.layout().itemAt(0).widget()
+                            self.assertLess(modes.width(), toolbar.width() // 2)
+                            self.assertEqual(modes.width(), modes.sizeHint().width())
+                            button = ha.add_button if key == "ha" else meteors.import_button
+                            imports.append(bounds(button))
+                            self.assertEqual(imports[-1].right(), bounds(toolbar).right())
+                        if key == "ha":
+                            self.assertFalse(ha.stepper.isVisible())
+                        if key == "meteors":
+                            self.assertFalse(meteors.stepper.isVisible())
+                        if window._drawer_button.isVisible():
+                            window._drawer_button.click()
+                            self.app.processEvents()
+                        inspector = window._inspector_pages.currentWidget()
+                        title, = [w for w in inspector.findChildren(QLabel) if w.property("role") == "tileTitle"]
+                        self.assertTrue(title.isVisible())
+                        self.assertEqual(title.font().pixelSize(), TOKENS["font_lg"])
+                        self.assertTrue(title.font().bold())
+                        titles.append(bounds(title))
+                        if key == "materials":
+                            self.assertTrue(inspector.preview.isVisible())
+                            self.assertTrue(inspector.metadata.isVisible())
+                            self.assertTrue(inspector.next_action.isVisible())
+                            self.assertEqual(bounds(inspector.next_action).bottom(), bounds(inspector).bottom())
+                        if key in pages:
+                            self.assertEqual(hint.property("role"), "caption")
+                            self.assertTrue(hint.wordWrap())
+                            self.assertEqual(hint.font().pixelSize(), TOKENS["font_sm"])
+                            self.assertEqual(bounds(hint).top() - bounds(title).bottom() - 1, 8)
+                            self.assertEqual(bounds(action).top() - bounds(hint).bottom() - 1, 8)
+                            self.assertTrue(bounds(inspector).contains(bounds(action)))
+                            self.assertGreaterEqual(action.width(), action.sizeHint().width())
+                        if key == "meteors":
+                            self.assertFalse(meteors.inspector.badge.isVisible())
+                            visible = [b for b in inspector.findChildren(QPushButton) if b.isVisible()]
+                            self.assertEqual(visible, [meteors.inspector.action])
+                        if window._drawer_button.isVisible():
+                            window._drawer_button.click()
+                self.assertEqual(frames, [frames[0]] * 4)
+                self.assertEqual(overlays, [overlays[0]] * 4)
+                self.assertEqual(titles, [titles[0]] * 5)
+                self.assertEqual(imports[0].topRight(), imports[1].topRight())
+                self.assertEqual(imports[0].height(), imports[1].height())
+                for button in (materials.inspector.next_action, materials.inspector.apply_usage,
+                               materials.empty_import_button, pano.materials, pano.start, pano.adopt_button,
+                               ha.panorama_button, ha.adopt_button, ha.skip_button, meteors.inspector.action,
+                               meteors.compact_action, export.action):
+                    button.ensurePolished()
+                    self.assertEqual(button.height(), TOKENS["action_height"], button.text())
+                    self.assertEqual(button.font().pixelSize(), TOKENS["font_md"], button.text())
+                    if button.property("role") == "primary":
+                        self.assertTrue(button.font().bold(), button.text())
+                pano.update("local", "auto", 2, False, None)
+                self.assertTrue(pano.start.font().bold())
+                self.assertEqual(pano.start.height(), TOKENS["action_height"])
+                pano.update("", "auto", 0, False, None)
+
+    def test_loaded_photo_steppers_keep_stage_bounds_in_both_themes(self):
+        import numpy as np
+        import tifffile
+        from PyQt5.QtTest import QTest
+        from meteorcraft_ui.ui.ha_jobs import file_signature
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "待配准-01.tif"
+            tifffile.imwrite(path, np.full((14, 30), 32000, np.uint16))
+            window = MainWindow()
+            window.allow_close = True
+            self.addCleanup(window.close)
+            window.show_project("翻页", "example.mcproj", False, page="ha")
+            window.show()
+            ha, meteors = window._ha, window._meteors
+            ha.set_context("example.mcproj", {"layers": [{"path": str(path), "signature": file_signature(path)}]}, None)
+            window.set_materials({"sources": [{"id": "a", "path": str(path), "usage": "meteor"}]})
+            ha.preview_modes["emission"].click()
+            for _ in range(200):
+                if not ha.busy:
+                    break
+                QTest.qWait(10)
+            self.assertFalse(ha.busy)
+            self.assertEqual(ha._overview[1], "raw")
+            for theme in ("dark", "light"):
+                apply_theme(self.app, theme)
+                for size in ((720, 550), (1280, 800)):
+                    window.resize(*size)
+                    frames = []
+                    for key in ("panorama", "ha", "meteors", "export"):
+                        window._navigate(key)
+                        self.app.processEvents()
+                        stage = window._stage_pages.currentWidget().findChild(CanvasStage)
+                        frames.append(QRect(stage.mapTo(window, QPoint()), stage.size()))
+                        if key in ("ha", "meteors"):
+                            stepper = (ha if key == "ha" else meteors).stepper
+                            self.assertTrue(stepper.isVisible())
+                            self.assertEqual(stepper.position.text(), "1 / 1")
+                            self.assertEqual(stepper.filename.text(), path.name)
+                            controls = [stepper.previous, stepper.position, stepper.next, stepper.filename]
+                            for left, right in zip(controls, controls[1:]):
+                                self.assertLess(left.geometry().right(), right.x())
+                                self.assertAlmostEqual(left.geometry().center().y(), right.geometry().center().y(), delta=1)
+                    self.assertEqual(frames, [frames[0]] * 4)
+
+    def test_workbench_canvas_checker_and_material_usage_card_in_both_themes(self):
+        from meteorcraft_ui.ui.materials import Material
+        window = MainWindow()
+        window.allow_close = True
+        self.addCleanup(window.close)
+        material = Material.from_source({"id": "a", "path": "a.tif"})
+        inspector = window._materials.inspector
+        image = QImage(24, 12, QImage.Format_ARGB32)
+        image.fill(Qt.transparent)
+        for mode in ("dark", "light"):
+            apply_theme(self.app, mode)
+            for purpose in ("unknown", "base", "ha", "meteor"):
+                inspector.set_material(material, purpose)
+                self.assertEqual(inspector.usage_card.isHidden(), purpose != "unknown")
+            for view in (window._panorama.view, window._panorama.external_view, window._ha.image,
+                         window._meteors.canvas.image, window._meteors.manual_dialog.image, window._export.image):
+                view.resize(240, 160)
+                view.set_image(image)
+                view.original_pixels()
+                pixels = view.viewport().grab().toImage()
+                self.assertEqual({pixels.pixelColor(x, 6).name() for x in range(4, 36)},
+                                 {TOKENS["canvas"], TOKENS["canvas_checker"]})
 
     def test_material_counter_blends_into_navigation(self):
         window = MainWindow()

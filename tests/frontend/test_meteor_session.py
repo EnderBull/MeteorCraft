@@ -141,6 +141,10 @@ class MeteorSessionTest(unittest.TestCase):
         self.assertGreater(candidate["length_px"], 220)
         self.assertFalse(self.session.meteor_status["can_adopt"])
         self.session.set_meteor_candidate_decision("trail", candidate["id"], "accepted")
+        self.assertTrue(self.session.history_step())
+        self.assertEqual(self._review()["frames"]["trail"]["candidates"][0]["status"], candidate["status"])
+        self.assertTrue(self.session.history_step(redo=True))
+        self.assertEqual(self._review()["frames"]["trail"]["candidates"][0]["status"], "accepted")
         self.session.set_meteor_selection_parameters("trail", {"expansion_px": 2, "feather_px": 4})
         self.assertTrue(self.session.meteor_status["can_adopt"])
         for view in ("source", "aligned", "composite"):

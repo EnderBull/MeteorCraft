@@ -72,7 +72,7 @@ class ManualUiTests(unittest.TestCase):
         applied = QSignalSpy(self.page.manual_apply_requested)
         group = self.page.inspector.manual_group
         self.assertFalse(group.isChecked())
-        self.assertEqual(self.page.inspector.action.text(), "选择流星底图")
+        self.assertEqual(self.page.inspector.action.text(), "前往全景底图")
         group.click()
         view = self.page.canvas.image
         points = [[150, 100], [400, 110], [280, 250]]

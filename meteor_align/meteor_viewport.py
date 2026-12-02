@@ -169,9 +169,13 @@ class MeteorViewportSource:
                     del source
             if not self.current():
                 raise ValueError("流星原片或底图已变化。")
-            if self.layer_only:
+            if self.layer_only or plan.ha_effect:
                 straight_layer(base, composite, layer)
+            if self.layer_only:
                 return display_meteor_pixels(layer, profile, transfer)
+            if plan.ha_effect:
+                from .ha_adoption import enhanced, overlay
+                composite = overlay(enhanced(base, plan.ha_effect, bounds, sky_transform), layer)
             return display_meteor_pixels(composite, profile, transfer)
 
         renderer.composite_window = compose

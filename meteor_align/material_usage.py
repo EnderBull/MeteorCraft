@@ -1,6 +1,8 @@
 """Independent base/meteor participation; legacy roles require explicit confirmation."""
 import copy
-def belongs(item,purpose):return item.get('usage') in (purpose,'both')
+def belongs(item, purpose):
+    usage = item.get('usage')
+    return usage == purpose or (usage == 'both' and purpose in ('base', 'meteor'))
 def enabled(item,purpose):return belongs(item,purpose) and item.get(purpose+'_enabled',item.get('enabled',True))
 def snapshot(project,purpose,selected_only=False):
     p=copy.deepcopy(project)

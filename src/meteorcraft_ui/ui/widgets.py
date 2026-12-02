@@ -9,7 +9,7 @@ from PyQt5.QtGui import QColor, QIcon, QImage, QPainter, QPixmap
 from PyQt5.QtSvg import QSvgRenderer
 from PyQt5.QtWidgets import (
     QAbstractButton, QApplication, QFrame, QGraphicsDropShadowEffect, QHBoxLayout,
-    QLabel, QScrollArea, QSizePolicy, QStyle, QStyleOptionToolButton, QToolButton, QVBoxLayout, QWidget,
+    QLabel, QPushButton, QScrollArea, QSizePolicy, QStyle, QStyleOptionToolButton, QToolButton, QVBoxLayout, QWidget,
 )
 
 from .theme import TOKENS
@@ -68,6 +68,81 @@ def frame(name):
     widget = QFrame()
     widget.setObjectName(name)
     return widget
+
+
+def set_action_height(button):
+    # Qt's application stylesheet reapplies its minimum height when the theme changes.
+    button.setProperty("workspaceAction", True)
+    button.setFixedHeight(TOKENS["action_height"])
+
+
+class CanvasStage(QFrame):
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("stage")
+        self.body = QVBoxLayout(self)
+        self.body.setContentsMargins(8, 6, 8, 8)
+        self.body.setSpacing(0)
+
+
+class PhotoStepper(QWidget):
+    def __init__(self, step):
+        super().__init__()
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 4)
+        row.setSpacing(6)
+        self.previous = QPushButton("上一张")
+        self.previous.clicked.connect(lambda: step(-1))
+        self.position = label(role="caption")
+        self.next = QPushButton("下一张")
+        self.next.clicked.connect(lambda: step(1))
+        self.filename = label(role="caption")
+        self.filename.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.status = label(role="caption")
+        for control in (self.previous, self.position, self.next):
+            row.addWidget(control)
+        row.addSpacing(6)
+        row.addWidget(self.filename, 1)
+        row.addWidget(self.status)
+
+    def set_photo(self, index, total, name, enabled, status=""):
+        self.position.setText(f"{index + 1} / {total}")
+        self.previous.setEnabled(enabled and index > 0)
+        self.next.setEnabled(enabled and index + 1 < total)
+        self.filename.setToolTip(name)
+        self._fit_filename()
+        self.status.setText(status)
+        self.status.setVisible(bool(status))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_filename()
+
+    def _fit_filename(self):
+        self.filename.setText(self.filename.fontMetrics().elidedText(
+            self.filename.toolTip(), Qt.ElideMiddle, self.filename.width()))
+
+
+class CanvasEmptyState(QFrame):
+    def __init__(self, glyph, message=""):
+        super().__init__()
+        self.setObjectName("emptyCanvas")
+        box = QVBoxLayout(self)
+        box.setContentsMargins(14, 12, 14, 12)
+        box.setSpacing(8)
+        box.addStretch(1)
+        self.icon = label()
+        bind_glyph(self.icon, glyph, 40, "text_tertiary")
+        box.addWidget(self.icon, 0, Qt.AlignHCenter)
+        self.hint = label(message, "muted", wrap=True)
+        self.hint.setAlignment(Qt.AlignCenter)
+        box.addWidget(self.hint)
+        box.addStretch(1)
+
+    def add_action(self, button):
+        button.setProperty("role", "subtle")
+        box = self.layout()
+        box.insertWidget(box.count() - 1, button, 0, Qt.AlignHCenter)
 
 
 def scroll_area(widget):

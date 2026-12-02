@@ -515,6 +515,11 @@ def _relative(source_path, source, size, target, cancelled, pairs):
     errors = _errors(model, aa, bb)
     if (not _spread(aa, size, .035) or not np.isfinite(errors).all()
             or np.percentile(errors, 95) > 2.5):
+        if manual and _spread(aa, size, .035):
+            prediction = _polynomial_prediction(a[~hold], b[~hold], 4)
+            if prediction is not None:
+                from .ha_local_warp import fit_local_warp
+                return fit_local_warp(prediction, size, target.size, a[~hold], b[~hold], aa, bb, 2.5, cancelled)
         raise ValueError("独立星点分布或残差未通过，请检查点序或增加同名星。")
     return model, dict(method='manual_stars' if manual else 'relative_stars', fit_inliers=fitted,
                        holdout_stars=len(aa), holdout_median_px=float(np.median(errors)),
@@ -631,6 +636,9 @@ def _sphere_inverse(points, model):
 
 def inverse_map(model, x, y):
     """Map an arbitrary target block to source pixels. Off-footprint values are out of range."""
+    if model['kind'] == 'output_grid':
+        scale, offset = model['grid']
+        return inverse_map(model['native'], x*scale+offset[0], y*scale+offset[1])
     if model['kind'] == 'local_warp':
         from .ha_local_warp import inverse_local
         return inverse_local(model, x, y)

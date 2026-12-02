@@ -51,7 +51,7 @@ class LayerCard(QStyledItemDelegate):
         painter.setClipPath(shape)
         painter.fillPath(shape, QColor(TOKENS["surface_card_hover" if hovered else "surface_card"]))
         image = QRect(card.left(), card.top(), card.width(), card.height() - 43)
-        painter.fillRect(image, QColor(TOKENS["canvas"]))
+        painter.fillRect(image, QColor(TOKENS["recessed"]))
         if thumbs:
             pixmap = thumbs[0 if enabled else 1]
             size = pixmap.size().scaled(image.size(), Qt.KeepAspectRatio)
@@ -59,13 +59,13 @@ class LayerCard(QStyledItemDelegate):
             dest.moveCenter(image.center())
             painter.drawPixmap(dest, pixmap)
         else:
-            painter.setPen(QColor(TOKENS["canvas_text_secondary"]))
+            painter.setPen(QColor(TOKENS["text_secondary"]))
             missing = not key or view.loader.failed(key)
             painter.drawText(image, Qt.AlignCenter, "缩略图不可用" if missing else "正在载入…")
 
         indicator = check_rect(option.rect)
-        painter.setBrush(QColor(TOKENS["accent"]) if enabled else QColor(15, 15, 15, 224))
-        painter.setPen(QPen(QColor(TOKENS["accent"] if enabled else "#bbbbbb"), 1.2))
+        painter.setBrush(QColor(TOKENS["accent"]) if enabled else QColor(TOKENS["surface_2"]))
+        painter.setPen(QPen(QColor(TOKENS["accent"] if enabled else TOKENS["text_secondary"]), 1.2))
         painter.drawRoundedRect(indicator, 4, 4)
         if enabled:
             mark = QPainterPath()
@@ -112,7 +112,7 @@ class HaStrip(QListWidget):
         self.setGridSize(CELL)
         self.setSpacing(0)
         self.setFrameShape(QFrame.NoFrame)
-        self.setStyleSheet("QListWidget { background: transparent; border: 0; padding: 0; }")
+        self.setObjectName("haStrip")
         self.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)

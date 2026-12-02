@@ -400,8 +400,9 @@ class StitchController(QtCore.QObject):
                         save_preview_ownership(session, record, seams, framed, tiff)
                 except (OSError, KeyError, ValueError, MemoryError):
                     seams = None
-            session.store_stitch_preview(record)
-            session.set_panorama_parameters({"framing": {"rotation": angle}})
+            with session.edit():
+                session.store_stitch_preview(record)
+                session.set_panorama_parameters({"framing": {"rotation": angle}})
             self.view_key = (*self.view_key[:3], angle)
             self.preview_image, self.preview_tiff = image, tiff
             self.loupe.reset()
@@ -487,6 +488,12 @@ class StitchController(QtCore.QObject):
                              can_export=self.composition is not None)
 
     def refresh(self, project):
+        reference = (project.get("meteorcraft_ui") or {}).get("selected_reference") or {}
+        external = reference if (reference.get("flavor") == "external" and reference.get("image_signature")
+                                 and reference.get("image") == project.get("reference")) else None
+        self.page.set_shared_reference(external, self.owner.session.path)
+        self.page.has_ha = any(row.get("usage") == "ha" and row.get("ha_enabled", row.get("enabled", True))
+                               for row in project.get("sources", []))
         mode = panorama_mode(project) if project.get("panorama_mode_confirmed") else ""
         projection = "surround" if mode == "surround" else panorama_parameters(project)["projection"]
         paths = _selection(project)

@@ -25,6 +25,24 @@ class HaImageTests(unittest.TestCase):
         self.assertAlmostEqual(layers[0].scale, 2 * layers[1].scale)
         self.assertEqual(layers[2].scale, 1.)
 
+    def test_merged_monochrome_uses_only_covered_samples(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            base, one, two = (root / name for name in ("base.tif", "one.tif", "two.tif"))
+            tifffile.imwrite(base, np.zeros((4, 8, 3), np.uint16), photometric="rgb")
+            for path, value, columns in ((one, 8000, slice(1, 6)), (two, 24000, slice(3, 7))):
+                array = np.zeros((4, 8, 2), np.uint16)
+                array[..., 0] = value
+                array[:, columns, 1] = 65535
+                tifffile.imwrite(path, array, photometric="minisblack", extrasamples=["unassalpha"])
+            for mode, middle in (("max", 24000), ("mean", 16000)):
+                result = ha.export_merged(base, [(one, None), (two, None)], root / (mode + ".tif"), overlap=mode)
+                np.testing.assert_array_equal(tifffile.imread(result)[0],
+                                              [0, 8000, 8000, middle, middle, middle, 24000, 0])
+            with self.assertRaises(InterruptedError):
+                ha.export_merged(base, [(one, None)], root / "cancel.tif", cancelled=lambda: True)
+            self.assertFalse((root / "cancel.tif").exists())
+
     def test_white_is_zero_gray_preserves_source_samples_on_disk(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "white-is-zero.tif"
@@ -66,6 +84,15 @@ class HaImageTests(unittest.TestCase):
             self.assertEqual(tuple(frame[4, 4]), (128*257, 0, 0, 65535))
             self.assertFalse(frame[..., 1:3].any())
             self.assertEqual(frame[0:2].max(), 0)
+            mono = ha.export_aligned(base_path, ha_path, model, root/'mono.tif', inverse_map=shift, monochrome=True)
+            with tifffile.TiffFile(mono) as image:
+                samples = image.asarray()
+                self.assertEqual(image.pages[0].samplesperpixel, 1)
+                self.assertEqual(samples.dtype, np.uint16)
+                self.assertEqual(samples.shape, frame.shape[:2])
+                self.assertEqual(samples[4, 4], 128 * 257)
+                self.assertEqual(samples[4, 3], 128 * 257 // 2)
+                self.assertFalse(samples[:2].any())
             layers = [(aligned, None)]
             settings = dict(star_protection=1., mask_path=mask_path, region=(3, 2, 9, 6),
                             suppress_background=False)

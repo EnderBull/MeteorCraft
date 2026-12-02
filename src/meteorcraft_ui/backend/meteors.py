@@ -368,7 +368,8 @@ class MeteorBackend:
         snapshot = request["snapshot"]
         reference = snapshot["reference"]
         size, encoding = self.image_info(reference, allow_alpha=True)
-        base = self.pixels.read_pixels(reference)
+        from meteor_align.ha_adoption import enhance_reference_preview
+        base = enhance_reference_preview(self.pixels.read_pixels(reference), snapshot, cancelled)
         width, height = _fit(size)
         preview_size = (width, height)
         if base.shape[2] == 4:

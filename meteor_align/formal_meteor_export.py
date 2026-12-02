@@ -33,6 +33,7 @@ class PairPlan:
     sources: list
     sky: object = None
     external_image: Path | None = None
+    ha_effect: dict | None = None
 
 
 def reviewed_plan(project, *, preview=False, base_only=False):
@@ -48,6 +49,10 @@ def reviewed_plan(project, *, preview=False, base_only=False):
     observed = [record["image_signature"]] if external else [record["image_signature"], *dependencies]
     plan = PairPlan(pto.read_bytes() if pto else None, tuple(record["size"]) if external else (),
                     chart, [Path(s[0]) for s in dependencies[1:]], observed, [], external_image=external)
+    from .ha_adoption import effect_inputs, active_effect
+    plan.ha_effect = active_effect(project)
+    if plan.ha_effect:
+        observed.extend(effect_inputs(plan.ha_effect))
     if preview and base_only:
         if signature(record["image"]) != observed[0]:
             raise ValueError("已采用底图发生变化。")
@@ -176,7 +181,7 @@ def _signals(plan, size, storage, icc, adobe, block, progress, cancelled):
     return items
 
 
-def _segments(tif, signals, storage, layer_only, block, adobe, progress, cancelled, bits=16, base_only=False):
+def _segments(tif, signals, storage, layer_only, block, adobe, progress, cancelled, bits=16, base_only=False, effect=None, transform=None, recipe_pixels=None):
     lzw_encode = require_codec("LZW").lzw_encode
     page = tif.pages[0]
     height, width, _ = page.shape
@@ -204,13 +209,23 @@ def _segments(tif, signals, storage, layer_only, block, adobe, progress, cancell
             continue
         tif.filehandle.seek(offset)
         encoded = tif.filehandle.read(count)
-        if bits == 16 and (not entries or base_only):
+        if bits == 16 and (not entries or base_only) and not effect:
             yield encoded
             continue
         segment, _, _ = page.decode(encoded, index)
         base = segment[0]
+        enhanced_base = base
+        if effect and not layer_only:
+            from .ha_adoption import enhanced
+            bounds = (x, y, min(width,x+bw), min(height,y+bh))
+            if recipe_pixels is not None:
+                sampler, raw = recipe_pixels
+                enhanced_base = base.copy()
+                enhanced_base[:bounds[3]-y,:bounds[2]-x] = sampler.paint(raw, (0,0), bounds, transform)
+            else:
+                enhanced_base = enhanced(base, effect, bounds, transform)
         if base_only or not entries:
-            yield lzw_encode(((base.astype(np.uint32) + 128) // 257).astype(np.uint8))
+            yield lzw_encode(enhanced_base if bits == 16 else ((enhanced_base.astype(np.uint32)+128)//257).astype(np.uint8))
             continue
         composite, layer = base.copy(), np.zeros_like(base)
         for top, left, signal_shape, position in entries:
@@ -225,14 +240,28 @@ def _segments(tif, signals, storage, layer_only, block, adobe, progress, cancell
         if bits == 8:
             base, composite = [((a.astype(np.uint32) + 128) // 257).astype(np.uint8) for a in (base, composite)]
             layer = np.zeros_like(base)
-        if layer_only:
+        if layer_only or effect:
             straight_layer(base,composite,layer)
+        if effect and not layer_only:
+            from .ha_adoption import overlay
+            if bits == 8:
+                enhanced_base = ((enhanced_base.astype(np.uint32)+128)//257).astype(np.uint8)
+            composite = overlay(enhanced_base, layer)
         yield lzw_encode(layer if layer_only else composite)
 
 
 def write_pair(base_path, plan, options, work, stage, progress, cancelled, include_base=False):
     size = stitch.export_size(plan.native_size, options)
-    with tiff_codec_errors(), tifffile.TiffFile(base_path) as tif, TemporaryFile(dir=work) as storage:
+    from contextlib import ExitStack
+    from .ha_adoption import is_recipe
+    with ExitStack() as stack, tiff_codec_errors(), tifffile.TiffFile(base_path) as tif, TemporaryFile(dir=work) as storage:
+        recipe_pixels = None
+        if is_recipe(plan.ha_effect):
+            from .ha_recipe import sampling
+            from .ha_image import _open
+            sampler = stack.enter_context(sampling(plan.ha_effect, cancelled))
+            raw, _ = stack.enter_context(_open(base_path, "base"))
+            recipe_pixels = sampler, raw
         page = tif.pages[0]
         if (page.shape != (size[1],size[0],4) or page.dtype != np.uint16 or page.compression.name != "LZW"
                 or int(page.predictor) != 1 or tif.byteorder != "<" or int(page.planarconfig) != 1):
@@ -244,13 +273,18 @@ def write_pair(base_path, plan, options, work, stage, progress, cancelled, inclu
         files = ["流星透明层.tif", "流星合成图.tif"]
         if include_base:
             files.append("全景底图.tif")
+        transform = None
+        if plan.ha_effect:
+            from .external_tiff import coordinates
+            transform = (coordinates(plan.native_size, size) if plan.external_image
+                         else target_sky.coordinates(plan.composition, size))
         bits = options.get("bits", 16)
         for index, filename in enumerate(files):
             start = 20 + 78 * index / len(files)
             span = 78 / len(files)
             writing = portion(progress, start, start + span*.75)
             layer = filename == "流星透明层.tif"
-            iterator = _segments(tif, signals, storage, layer, block, transfer, writing, cancelled, bits, filename == "全景底图.tif")
+            iterator = _segments(tif, signals, storage, layer, block, transfer, writing, cancelled, bits, filename == "全景底图.tif", plan.ha_effect, transform, recipe_pixels)
             tifffile.imwrite(stage/filename,iterator,shape=page.shape,dtype=np.uint16 if bits == 16 else np.uint8,tile=tile,
                              rowsperstrip=block[0],photometric="rgb",extrasamples="unassalpha",compression="lzw",
                              bigtiff=True,resolution=(page.tags["XResolution"].value,
@@ -276,7 +310,7 @@ def write_pair(base_path, plan, options, work, stage, progress, cancelled, inclu
                         raise ValueError(f"{filename} 图像数据不完整。")
 
 
-def export_pair(plan, options, directory, work_parent, progress, cancelled, *, include_base=False, stage_only=False):
+def export_pair(plan, options, directory, work_parent, progress, cancelled, *, include_base=False, stage_only=False, rendered_base=None):
     if options["format"] != "tiff" or options["bits"] not in (8, 16) or options["color"] != "source":
         raise ValueError("正式流星双图需要原片色彩空间和 8/16 位 TIFF。")
     directory = Path(directory)
@@ -289,7 +323,14 @@ def export_pair(plan, options, directory, work_parent, progress, cancelled, *, i
     verify_inputs()
     with workspace(destination, work_parent, work_bytes, output_bytes, directory_output=True) as (work, stage):
         base = work / "base.tif"
-        if plan.external_image:
+        from .ha_adoption import is_recipe
+        if rendered_base is not None:
+            base = rendered_base
+        elif is_recipe(plan.ha_effect):
+            from .ha_panorama import Panorama, render_base
+            ref = Panorama(plan.ha_effect["panorama"], cancelled, work)
+            render_base(ref, stitch.export_size(plan.native_size, options), work, base, portion(progress,1,68))
+        elif plan.external_image:
             from .external_tiff import prepare_base
             report_stage(progress, 1, "正在读取外部全景 TIFF。")
             prepare_base(plan.external_image, base, stitch.export_size(plan.native_size, options), work, cancelled)

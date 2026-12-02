@@ -6,7 +6,7 @@ from PyQt5.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QTransform
 from PyQt5.QtWidgets import QDialog, QDialogButtonBox, QHBoxLayout, QPushButton, QVBoxLayout
 
 from .ha_jobs import HaJob
-from .panorama import ImageView
+from .panorama import ImageView, PreviewImageView
 from .theme import TOKENS
 from .widgets import label
 
@@ -14,7 +14,8 @@ from .widgets import label
 def qimage(array):
     array = np.ascontiguousarray(array, dtype=np.uint8)
     height, width = array.shape[:2]
-    format_ = QImage.Format_Grayscale8 if array.ndim == 2 else QImage.Format_RGB888
+    format_ = (QImage.Format_Grayscale8 if array.ndim == 2 else
+               QImage.Format_RGBA8888 if array.shape[2] == 4 else QImage.Format_RGB888)
     return QImage(array.data, width, height, array.strides[0], format_).copy()
 
 
@@ -22,13 +23,14 @@ def image_point(x, y, size):
     return [round(x * (size[0] - 1), 3), round(y * (size[1] - 1), 3)]
 
 
-class HaCanvas(ImageView):
+class HaCanvas(PreviewImageView):
     def __init__(self):
         super().__init__(selectable=True, viewport_checker=True)
         self._coverage_paths = []
         self._background_samples = []
 
-    def set_overview(self, pixmap, *, keep_position=False):
+    def set_overview(self, pixmap, source_size, *, keep_position=False):
+        self._source_size = source_size
         if keep_position and self._pixmap is not None and self.sceneRect().size().toSize() == pixmap.size():
             self._pixmap.setPixmap(pixmap)
             return
@@ -78,7 +80,7 @@ class HaCanvas(ImageView):
         painter.save()
         painter.setRenderHint(QPainter.Antialiasing)
         painter.setBrush(Qt.NoBrush)
-        edge = QPen(QColor(0, 0, 0, 200), 3)
+        edge = QPen(QColor(TOKENS["canvas"]), 3)
         edge.setCosmetic(True)
         for index, path in enumerate(self._coverage_paths):
             mapped = transform.map(path)
@@ -155,7 +157,10 @@ class ManualPairsDialog(QDialog):
     def __init__(self, parent, source, source_size, target, target_size, pairs, read_region, *, files_dir=None):
         super().__init__(parent)
         self.setWindowTitle("手工对应星点")
-        self.resize(960, 550)
+        if parent is None:
+            self.resize(960, 550)
+        else:
+            self.resize(min(960, parent.window().width()), min(550, parent.window().height()))
         self.pairs = list(pairs)
         self._pending = None
         self._job = None
@@ -193,6 +198,7 @@ class ManualPairsDialog(QDialog):
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         self.apply = buttons.button(QDialogButtonBox.Ok)
         self.apply.setText("用对应点重试")
+        self.apply.setProperty("role", "primary")
         buttons.button(QDialogButtonBox.Cancel).setText("取消")
         self.undo = buttons.addButton("撤销上一点", QDialogButtonBox.ActionRole)
         self.undo.clicked.connect(self._undo)

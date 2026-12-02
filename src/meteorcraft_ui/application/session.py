@@ -6,7 +6,8 @@ import json
 import os
 import shutil
 from collections import Counter
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
+from .edit_history import EditHistory, tracked
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import RLock
@@ -16,7 +17,7 @@ from ..backend.materials import Cancelled, Progress
 from ..backend.preparation import MODES, ROLES, inputs_current, mapping, panorama_mode
 from ..backend.project import ProjectBackend
 from .ha import input_paths as ha_input_paths
-from .export import DEFAULT_SETTINGS, EXPORT_KINDS, EXPORT_VIEWS, PROJECTIONS, input_snapshot, output_items, update_settings
+from .export import DEFAULT_SETTINGS, EXPORT_KINDS, EXPORT_VIEWS, PROJECTIONS, group_delivery, input_snapshot, output_items, update_settings
 from .material_actions import replace_material_path
 from .manual import EditGuard, SIGNATURE_FIELD as MANUAL_SIGNATURE, check_selection_signature, stitched_candidates, validate_polygon
 from .meteors import (
@@ -67,6 +68,10 @@ class _OpenProject:
     export_delivery: dict | None = None
     manual_tokens: dict = field(default_factory=dict)
     recovery_fence: SnapshotFence = field(default_factory=SnapshotFence)
+
+    history: EditHistory = field(default_factory=EditHistory)
+    files_dirty: bool = False
+    saved_document: dict = field(default_factory=dict)
 
     def __post_init__(self):
         self.recovery_fence.source_path = str(self.path)
@@ -152,6 +157,7 @@ def _material_id(path: str, used_ids: set[str]) -> str:
 
 
 def _write_material_stale(project: dict, purposes: set[str]) -> dict:
+    purposes = purposes.intersection(_MATERIAL_PURPOSES)
     if not purposes:
         return project
     metadata = project.get(_METADATA, {})
@@ -222,9 +228,44 @@ class ProjectSession:
         active = self._active
         return active.files_dir if active else None
 
+    @contextmanager
+    def edit(self):
+        with self._mutex:
+            active = self._active
+            if active is None:
+                yield
+            else:
+                with active.history.edit(active):
+                    yield
+
+    @property
+    def can_undo(self):
+        with self._mutex:
+            return bool(self._active and self._active.history.past)
+
+    @property
+    def can_redo(self):
+        with self._mutex:
+            return bool(self._active and self._active.history.future)
+
+    def history_step(self, *, redo=False, busy=False):
+        with self._mutex:
+            active = self._active
+            if not active or busy or not active.history.move(active, redo):
+                return False
+            active.material_token = object()
+            active.meteor_token = object()
+            active.export_token = object()
+            active.manual_tokens.clear()
+            active.export_inspection = active.export_delivery = None
+            active.changed()
+            active.dirty = active.files_dirty or _write_last_page(active.original, active.last_page) != active.saved_document
+            return True
+
     def mark_files_changed(self, files_dir: Path) -> None:
         with self._mutex:
             if self._active and self._active.files_dir == files_dir:
+                self._active.files_dirty = True
                 self._active.changed()
 
     @property
@@ -283,16 +324,20 @@ class ProjectSession:
         with self._mutex:
             return self._active.material_token if self._active else None
 
-    def scan_materials(self, paths, progress: Progress | None = None, cancelled: Cancelled | None = None) -> dict:
+    def scan_materials(self, paths, progress: Progress | None = None, cancelled: Cancelled | None = None, *, allow_ha=False) -> dict:
         """Inspect files without reading or changing the active project."""
-        return self._backend.scan_materials(paths, progress, cancelled)
+        return self._backend.scan_materials(paths, progress, cancelled, **({'allow_ha': True} if allow_ha else {}))
 
     def read_material_preview(self, path: str | Path):
-        return self._backend.read_material_preview(path)
+        with self._mutex:
+            allow_ha = self._active and any(row.get("usage") == "ha" and Path(row["path"]) == Path(path)
+                                            for row in self._active.loaded["sources"])
+        return self._backend.read_material_preview(path, **({"allow_ha": True} if allow_ha else {}))
 
+    @tracked
     def apply_material_import(self, result: dict, purpose: str, token: object) -> dict:
         """Apply a completed scan to the project that requested it."""
-        if purpose not in _MATERIAL_PURPOSES:
+        if purpose not in (*_MATERIAL_PURPOSES, "ha"):
             raise ProjectError("无法识别素材用途。")
         summary = {"added": 0, "shared": 0, "duplicates": 0, "affected_ids": [],
                    "issues": list(result["issues"]), "cancelled": bool(result["cancelled"])}
@@ -320,10 +365,21 @@ class ProjectSession:
                     existing = loaded_sources[index]
                     if self._backend.belongs(existing, purpose):
                         summary["duplicates"] += 1
-                    elif existing.get("usage") not in _MATERIAL_PURPOSES:
+                        if purpose == "ha":
+                            from .ha import refresh_reimport
+                            stamp = self._backend.signature(path)[1:]
+                            changed = False
+                            for document in (active.original, active.loaded):
+                                if refresh_reimport(document, item, stamp):
+                                    document["sources"][index].update(image_size=[item["width"], item["height"]],
+                                                                       bit_depth=item["bit_depth"])
+                                    changed = True
+                            if changed:
+                                active.changed()
+                    elif purpose == "ha" or existing.get("usage") not in _MATERIAL_PURPOSES:
                         summary["duplicates"] += 1
                         summary["issues"].append({
-                            "path": path, "reason": "此照片已在工程中，请先确认旧素材的用途。",
+                            "path": path, "reason": "此照片已在工程中，可在素材检查器修改用途。",
                         })
                     else:
                         changes = {"usage": "both", f"{purpose}_enabled": True}
@@ -357,8 +413,9 @@ class ProjectSession:
                 active.changed()
             return summary
 
+    @tracked
     def set_material_enabled(self, source_id: str, purpose: str, enabled: bool) -> None:
-        if purpose not in _MATERIAL_PURPOSES:
+        if purpose not in (*_MATERIAL_PURPOSES, "ha"):
             raise ProjectError("无法识别素材用途。")
         with self._mutex:
             active, index, source = self._find_material(source_id)
@@ -366,15 +423,20 @@ class ProjectSession:
                 raise ProjectError("该照片尚未设为此用途。")
             self._update_material(active, index, source, {f"{purpose}_enabled": bool(enabled)})
 
+    @tracked
     def set_material_usage(self, source_id: str, usage: str) -> None:
-        if usage not in (*_MATERIAL_PURPOSES, "both"):
+        if usage not in (*_MATERIAL_PURPOSES, "ha", "both"):
             raise ProjectError("无法识别素材用途。")
         with self._mutex:
             active, index, source = self._find_material(source_id)
+            if source.get("usage") == "ha" and usage != "ha":
+                issues = self._backend.scan_materials([source["path"]])["issues"]
+                if issues:
+                    raise ProjectError(issues[0]["reason"])
             changes = {"usage": usage}
-            for purpose in _MATERIAL_PURPOSES:
+            for purpose in (*_MATERIAL_PURPOSES, "ha"):
                 if self._backend.belongs(changes, purpose) and not self._backend.belongs(source, purpose):
-                    if source.get("usage") not in _MATERIAL_PURPOSES:
+                    if source.get("usage") not in (*_MATERIAL_PURPOSES, "ha"):
                         changes[f"{purpose}_enabled"] = source.get(
                             f"{purpose}_enabled", source.get("enabled", True),
                         )
@@ -382,8 +444,9 @@ class ProjectSession:
                         changes[f"{purpose}_enabled"] = True
             self._update_material(active, index, source, changes)
 
+    @tracked
     def remove_from_material_purpose(self, source_ids, purpose: str) -> None:
-        if purpose not in _MATERIAL_PURPOSES:
+        if purpose not in (*_MATERIAL_PURPOSES, "ha"):
             raise ProjectError("无法识别素材用途。")
         ids = set(source_ids)
         if not ids:
@@ -401,9 +464,10 @@ class ProjectSession:
                 remove(document, ids, purpose)
             self._apply_material_action(active, original, loaded, {purpose}, ids)
 
+    @tracked
     def relink_material(self, source_id: str, path: Path | str) -> bool:
         with self._mutex:
-            active, _, source = self._find_material(source_id)
+            active, index, source = self._find_material(source_id)
             try:
                 path = Path(path).resolve(strict=True)
                 previous = source["path"]
@@ -412,6 +476,13 @@ class ProjectSession:
                 updates, signature = replace_material_path(self._backend, source, path, active.loaded["sources"])
             except (OSError, ValueError, TypeError) as error:
                 raise ProjectError(str(error)) from error
+            if source.get("usage") == "ha":
+                loaded = list(active.loaded["sources"])
+                original = list(active.original["sources"])
+                loaded[index] = {**source, **updates}
+                original[index] = {**original[index], **updates}
+                self._replace_material_sources(active, original, loaded, set())
+                return True
             groups = self._backend._verified_imports(("groups",))["groups"]
             original, loaded = copy.deepcopy(active.original), copy.deepcopy(active.loaded)
             for document in (original, loaded):
@@ -457,11 +528,14 @@ class ProjectSession:
                 review = clear_applied({**review, "status": "stale", "reason": "工程素材已变化，请重新检测。"})
                 return with_review(document, review)
             return document
+        from .ha import sync_material_layers
+        for document in (original, loaded):
+            sync_material_layers(document, active.loaded["sources"], loaded["sources"])
         replacement = update(original), update(loaded)
         active.original, active.loaded = replacement
         for source_id in invalidated_ids:
             active.manual_tokens.pop(source_id, None)
-        if purposes:
+        if purposes.intersection(_MATERIAL_PURPOSES):
             active.meteor_token = object()
             active.export_token = object()
             active.export_inspection = active.export_delivery = None
@@ -485,16 +559,65 @@ class ProjectSession:
                 active, original_sources, loaded_sources, changed_purposes(source, updated, self._backend),
             )
 
-    def set_ha_state(self, state: dict) -> None:
+    @tracked
+    def set_ha_adoption(self, effect):
+        from meteor_align.ha_adoption import reference_binding, active_effect, is_recipe
+        with self._mutex:
+            active = self._active
+            if not active:
+                raise ProjectError("请先打开工程。")
+            if effect:
+                record = mapping(active.loaded.get(_METADATA)).get("selected_reference") or {}
+                if (record.get("image") != active.loaded.get("reference")
+                        or reference_binding(record) != effect["reference"]
+                        or self._backend.signature(record["image"]) != record["image_signature"]
+                        or any(Path(stamp[0]).resolve().parent != active.files_dir / "ha-adopted"
+                               or self._backend.signature(stamp[0]) != stamp
+                               for stamp in ([effect["preview"]] if is_recipe(effect) else [effect["plane"], effect["preview"]]))):
+                    raise ProjectError("Hα 底图或工程已变化，请重新采用。")
+                if is_recipe(effect):
+                    meta = active.loaded[_METADATA]
+                    if active_effect({**active.loaded, _METADATA: {**meta, "ha_adoption": effect}}) is None:
+                        raise ProjectError("Hα 底图已经变化。")
+            for document in (active.original, active.loaded):
+                metadata = document.setdefault(_METADATA, {})
+                if effect:
+                    metadata["ha_adoption"] = copy.deepcopy(effect)
+                else:
+                    metadata.pop("ha_adoption", None)
+            active.meteor_token = object()
+            active.export_token = object()
+            active.export_inspection = active.export_delivery = None
+            active.changed()
+
+    @tracked
+    def set_ha_state(self, state: dict) -> bool:
+        """Persist the draft and report whether the material roster needs refreshing."""
         with self._mutex:
             active = self._active
             if active is None:
                 raise ProjectError("请先打开或新建项目。")
             if mapping(active.loaded.get(_METADATA)).get("ha") == state:
-                return
+                return False
+            roster_changed = False
+            layers = {Path(row["path"]): row for row in state.get("layers", [])}
             for document in (active.original, active.loaded):
+                kept = []
+                for row, loaded in zip(document["sources"], active.loaded["sources"]):
+                    if row.get("usage") == "ha":
+                        layer = layers.get(Path(loaded["path"]))
+                        if layer is None:
+                            roster_changed = True
+                            continue
+                        include = layer.get("include", True)
+                        if include != row.get("ha_enabled", row.get("enabled", True)):
+                            roster_changed = True
+                            row = {**row, "ha_enabled": include}
+                    kept.append(row)
+                document["sources"] = kept
                 document[_METADATA] = {**mapping(document.get(_METADATA)), "ha": copy.deepcopy(state)}
             active.changed()
+            return roster_changed
 
     def store_camera_solution(self, record: dict) -> None:
         with self._mutex:
@@ -521,6 +644,7 @@ class ProjectSession:
                 document[_METADATA] = {**metadata, "stitch_preview": record}
             active.changed()
 
+    @tracked
     def set_panorama_mode(self, mode: str) -> None:
         if mode not in MODES:
             raise ProjectError("无法识别底图模式。")
@@ -547,6 +671,7 @@ class ProjectSession:
             active.original, active.loaded = projects
             active.changed()
 
+    @tracked
     def set_panorama_parameters(self, patch: dict) -> dict:
         with self._mutex:
             active = self._active
@@ -583,6 +708,7 @@ class ProjectSession:
             raise ProjectError("请先检测当前有效底图的流星候选。")
         return active, clear_applied(review)
 
+    @tracked
     def _write_meteor_review(self, active, review):
         if review != review_for(active.loaded):
             active.original = with_review(active.original, review)
@@ -729,6 +855,7 @@ class ProjectSession:
                 self._write_manual_selection(active, index, source, parameters)
             return parameters
 
+    @tracked
     def _write_manual_selection(self, active, index, source, changes):
         if "polygons" in changes and source.get("stitch_alignment") and not source.get("stitch_migration_error"):
             record = active.loaded.get("meteorcraft_ui", {}).get("selected_reference") or {}
@@ -772,7 +899,7 @@ class ProjectSession:
 
     def _export_snapshot(self, active):
         project = active.loaded
-        return input_snapshot(project, active.path, self._backend, active.export_settings["route"])
+        return input_snapshot(project, active.path, self._backend, active.export_settings["route"], active.export_settings)
 
     @staticmethod
     def _export_key(settings, snapshot):
@@ -795,6 +922,10 @@ class ProjectSession:
                           navigation=None, inspection=None, delivery=None,
                           projection=PROJECTIONS.get(mapping(snapshot.get("parameters")).get("projection"), ""),
                           enabled_count=0, boundary_count=0, inspection_key=key, preview_key=preview_key)
+            status["has_meteors"] = snapshot.get("has_meteors", False)
+            status["ha_available"] = bool(snapshot.get("ha"))
+            status["ha_only"] = bool(snapshot.get("ha_only"))
+            status["ha_project"] = bool((snapshot.get("ha") or {}).get("stitch"))
             status["stitch_group"] = bool(snapshot.get("stitch_group"))
             if active is None:
                 return status
@@ -849,7 +980,7 @@ class ProjectSession:
         staging = summary.get("staging_directory")
 
         def unfinished(record):
-            if staging and request.get("stitch_group") and self._backend.export.discard_group_stage(request, result):
+            if staging and group_delivery(request) and self._backend.export.discard_group_stage(request, result):
                 return {key: value for key, value in record.items() if key != "staging_directory"}
             if staging:
                 return {**record, "staging_directory": staging,
@@ -868,9 +999,8 @@ class ProjectSession:
             return unfinished(summary)
         snapshot = self._export_snapshot(active)
         deps = result.get("_verified_dependencies", [])
-        if any(request.get(key) != value for key, value in snapshot.items()) or (
-            deps and not signatures_current(deps, self._backend.signature)
-        ):
+        if (any(request.get(key) != snapshot.get(key) for key in snapshot.keys() | {"ha"})
+                or (deps and not signatures_current(deps, self._backend.signature))):
             return unfinished(stale)
         key = self._export_key(active.export_settings, snapshot)
         if "inspection" in result and active.export_settings == request["export_settings"]:
@@ -1018,6 +1148,7 @@ class ProjectSession:
                 dependencies.extend([geometry.get("pto"), *geometry.get("sources", [])])
             if (not signatures_current(dependencies, self._backend.signature)
                     or reference != current.get("meteorcraft_ui", {}).get("selected_reference")
+                    or snapshot["meteorcraft_ui"].get("ha_adoption") != current["meteorcraft_ui"].get("ha_adoption")
                     or snapshot["meteorcraft_ui"].get("target_sky_mask") != current["meteorcraft_ui"].get("target_sky_mask")
                     or snapshot["sources"] != current["sources"]):
                 return {"kind": kind, "state": "stale", "changed": False, "partial": False,
@@ -1086,7 +1217,7 @@ class ProjectSession:
             purpose for purpose in _MATERIAL_PURPOSES
             if bool(self._backend.enabled(source, purpose)) != bool(self._backend.enabled(updated, purpose))
         }
-        if not stale_purposes and source.get("usage") == updated.get("usage"):
+        if not stale_purposes and source.get("usage") == updated.get("usage") and source.get("ha_enabled") == updated.get("ha_enabled"):
             return
         original_sources = list(active.original["sources"])
         loaded_sources = list(active.loaded["sources"])
@@ -1103,6 +1234,9 @@ class ProjectSession:
                 active.manual_tokens.pop(before["id"], None)
         original = _write_material_stale({**active.original, "sources": original_sources}, stale_purposes)
         loaded = _write_material_stale({**active.loaded, "sources": loaded_sources}, stale_purposes)
+        from .ha import sync_material_layers
+        for document in (original, loaded):
+            sync_material_layers(document, active.loaded["sources"], loaded_sources)
         active.original, active.loaded = original, loaded
         active.changed()
 
@@ -1195,6 +1329,8 @@ class ProjectSession:
                         os.replace(staged, active.path)
                     active.original, active.loaded = original, loaded
                     active.signature = signature
+                    active.files_dirty = False
+                    active.saved_document = copy.deepcopy(original)
                     active.dirty = False
                     active.recovery_fence = SnapshotFence()
                     active.recovery_fence.source_path = str(active.path)
@@ -1290,6 +1426,41 @@ class ProjectSession:
                     shutil.rmtree(active.files_dir.parent, ignore_errors=True)
 
     def _activate(self, active: _OpenProject) -> None:
+        # Older Hα projects stored their input list solely in the page state.
+        state = mapping(mapping(active.loaded.get(_METADATA)).get("ha"))
+        # Import the old page-local reference only if the project has no common
+        # reference and the exact registered RGB file is still available.
+        legacy_base = mapping(state.get("base"))
+        if (not active.loaded.get("reference") and not active.loaded.get("reference_astrometry")
+                and not mapping(active.loaded.get(_METADATA)).get("selected_reference")
+                and legacy_base.get("kind") == "external" and isinstance(legacy_base.get("path"), str)):
+            from .reference_actions import inspect_image
+            from tifffile import TiffFileError
+            try:
+                record = inspect_image(self, legacy_base["path"])
+            except (OSError, ValueError, TiffFileError):
+                record = None
+            if record and record["image_signature"][1:] == legacy_base.get("signature"):
+                for document in (active.original, active.loaded):
+                    document["reference"] = record["image"]
+                    document.setdefault(_METADATA, {})["selected_reference"] = copy.deepcopy(record)
+        known = {Path(row["path"]) for row in active.loaded["sources"]}
+        ids = {row["id"].casefold() for row in active.loaded["sources"]}
+        layers = state.get("layers")
+        for layer in layers if isinstance(layers, list) else ():
+            if not isinstance(layer, dict) or not isinstance(layer.get("path"), str) or not layer["path"]:
+                continue
+            path = Path(layer["path"])
+            if path in known:
+                continue
+            key = _material_id(str(path), ids)
+            ids.add(key.casefold())
+            known.add(path)
+            row = dict(id=key, path=str(path), usage="ha", enabled=True, ha_enabled=layer.get("include", True),
+                       base_enabled=False, meteor_enabled=False, polygons=[], feather_px=12, expansion_px=20)
+            for document in (active.original, active.loaded):
+                document["sources"].append(copy.deepcopy(row))
+        active.saved_document = _write_last_page(copy.deepcopy(active.original), active.last_page)
         self.close()
         self._active = active
 

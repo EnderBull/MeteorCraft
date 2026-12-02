@@ -165,16 +165,17 @@ def install(controller):
                            lambda result: actions._apply(captured, *result))
         controller.processing.flush_pending()
 
-    action = actions.menu.addAction("自动定位外部共同底图…", run)
+    button = controller.window._panorama.calibrate_reference
+    button.clicked.connect(run)
 
     def update():
         try:
             _external(session.project or {})
         except ValueError:
-            action.setEnabled(False)
+            button.hide()
         else:
-            action.setEnabled(not controller.busy)
+            button.show()
+        button.setEnabled(not controller.busy)
 
-    actions.menu.aboutToShow.connect(update)
-    update()
-    return action
+    controller.window.settings_project_busy_changed.connect(update)
+    return update

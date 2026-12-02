@@ -42,15 +42,21 @@ class ExportController(QtCore.QObject):
             self.detail.reset()
             self.detail.renderer_factory = None
             self.detail.cached_inputs_current = lambda: True
-        self.window._export.zoom_label.setToolTip("")
+        self.window._export.image.setToolTip("")
 
     def _bind_detail(self, request):
         from meteor_align.meteor_viewport import MeteorBaseTiles, MeteorViewportSource
         from .viewport_detail import ViewportDetail
         page = self.window._export
-        reference = request.get("snapshot", {}).get("meteorcraft_ui", {}).get("selected_reference", {})
-        if not request.get("stitch_group") or reference.get("flavor") == "external":
-            page.zoom_label.setToolTip("当前视图使用外部 TIFF 预览。")
+        from meteor_align.ha_adoption import reference_binding
+        metadata = request.get("snapshot", {}).get("meteorcraft_ui", {})
+        reference = metadata.get("selected_reference", {})
+        has_ha = (metadata.get("ha_adoption") or {}).get("reference") == reference_binding(reference)
+        if request.get("ha_only"):
+            page.image.setToolTip("当前视图显示 Hα 输出预览。")
+            return
+        if not request.get("stitch_group") or (reference.get("flavor") == "external" and not has_ha):
+            page.image.setToolTip("当前视图使用外部 TIFF 预览。")
             return
         if self.detail is None:
             self.detail = ViewportDetail(page.image, lambda: (

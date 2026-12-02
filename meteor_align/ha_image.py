@@ -34,7 +34,7 @@ def _verify_inputs(observed):
 
 def _validate(page, role):
     if role == 'base':
-        validate_page(page)
+        validate_page(page, allow_associated=True)
         return
     if page.dtype not in (np.dtype('uint8'), np.dtype('uint16')):
         raise ValueError('Hα 和遮罩需要 8 位或 16 位整数 TIFF')
@@ -71,7 +71,9 @@ def _open(path, role):
         page = stack.enter_context(tifffile.TiffFile(path)).pages[0]
         _validate(page, role)
         white_is_zero = int(page.photometric) == 0
-        if page.is_memmappable and not white_is_zero:
+        from .image_input import associated_alpha
+        premultiplied = role == 'base' and associated_alpha(page)
+        if page.is_memmappable and not white_is_zero and not premultiplied:
             pixels = tifffile.memmap(path, page=0, mode='r')
             stack.callback(pixels._mmap.close)
         elif page.size * page.dtype.itemsize > 32 * 1024**2:
@@ -83,6 +85,11 @@ def _open(path, role):
             page.asarray(out=pixels, maxworkers=decode_workers)
         else:
             pixels = page.asarray()
+        if premultiplied:
+            for start in range(0, len(pixels), 128):
+                band = pixels[start:start+128]
+                straight = normalize(band, associated=True)
+                band[:] = straight if band.dtype == np.uint16 else ((straight.astype(np.uint32) + 128) // 257)
         if white_is_zero:
             gray = _channel(pixels)
             np.bitwise_not(gray, out=gray)
@@ -207,16 +214,19 @@ def _output(path, shape, dtype, photometric, extra, color):
             os.link(tmp, path)
 
 
-def export_aligned(base_path, ha_path, model, output_path, *, inverse_map=None, cancelled=None):
-    """Write the original Hα signal to red, with straight coverage alpha."""
+def export_aligned(base_path, ha_path, model, output_path, *, inverse_map=None, cancelled=None, monochrome=False):
+    """Write aligned Hα as straight-alpha red, or as coverage-weighted monochrome."""
     observed = [signature(base_path), signature(ha_path)]
     w, h = base_size(base_path)
     with ExitStack() as stack:
         [(pixels, model)] = _open_layers(stack, [(ha_path, model)], (h, w))
-        out = stack.enter_context(_output(output_path, (h, w, 4), np.uint16, 'rgb',
-                                          ['unassalpha'], dict(metadata=None)))
+        shape, photo, extras = ((h, w), 'minisblack', ()) if monochrome else ((h, w, 4), 'rgb', ['unassalpha'])
+        out = stack.enter_context(_output(output_path, shape, np.uint16, photo, extras, dict(metadata=None)))
         for section, x, y in _blocks(*_grid(w, h, None), cancelled):
             signal, alpha, _, _ = _sample(pixels, model, x, y, inverse_map)
+            if monochrome:
+                out[section] = _quantize(signal, np.uint16)
+                continue
             signal = np.divide(signal, alpha, out=signal, where=alpha > 0)
             out[section, :, 0] = _quantize(signal, np.uint16)
             out[section, :, 1:3] = 0
@@ -226,9 +236,40 @@ def export_aligned(base_path, ha_path, model, output_path, *, inverse_map=None, 
     return Path(output_path)
 
 
-def coverage_info(base_path, ha_path, model, *, inverse_map=None, cancelled=None):
-    """Estimate coverage on a bounded grid; center is a covered sample."""
+def export_merged(base_path, layers, output_path, *, overlap="max", cancelled=None):
+    """Merge aligned monochrome samples at native scale, retaining fractional edge coverage."""
+    if overlap not in ("max", "mean"):
+        raise ValueError("无法识别 Hα 重叠区合并方式。")
+    observed = [signature(base_path), *(signature(path) for path, _ in layers)]
     w, h = base_size(base_path)
+    with ExitStack() as stack:
+        sources = _open_layers(stack, layers, (h, w))
+        out = stack.enter_context(_output(output_path, (h, w), np.uint16, "minisblack", (), dict(metadata=None)))
+        for section, x, y in _blocks(*_grid(w, h, None), cancelled):
+            merged = np.zeros(x.shape, np.float32)
+            if overlap == "mean":
+                weights = np.zeros_like(merged)
+                coverage = np.zeros_like(merged)
+            for pixels, model in sources:
+                _check(cancelled)
+                signal, alpha, _, _ = _sample(pixels, model, x, y, None)
+                if overlap == "max":
+                    np.maximum(merged, signal, out=merged)
+                else:
+                    merged += signal
+                    weights += alpha
+                    np.maximum(coverage, alpha, out=coverage)
+            if overlap == "mean":
+                merged *= np.divide(coverage, weights, out=coverage, where=weights > 0)
+            out[section] = _quantize(merged, np.uint16)
+        _check(cancelled)
+        _verify_inputs(observed)
+    return Path(output_path)
+
+
+def coverage_info(base_path, ha_path, model, *, inverse_map=None, cancelled=None, canvas_size=None):
+    """Estimate coverage on a bounded grid; center is a covered sample."""
+    w, h = canvas_size or base_size(base_path)
     with ExitStack() as stack:
         [(pixels, model)] = _open_layers(stack, [(ha_path, model)], (h, w))
         xs, ys = _grid(w, h, 768)
@@ -252,8 +293,8 @@ def coverage_info(base_path, ha_path, model, *, inverse_map=None, cancelled=None
                 outlines=outlines)
 
 
-def preview_blink(base_path, ha_path, model, *, center=None, size=768, inverse_map=None, cancelled=None):
-    w, h = base_size(base_path)
+def preview_blink(base_path, ha_path, model, *, center=None, size=768, inverse_map=None, cancelled=None, panorama=None):
+    w, h = panorama.native if panorama else base_size(base_path)
     if size < 1:
         raise ValueError('预览尺寸须为正数')
     cx, cy = center if center is not None else ((w - 1) / 2, (h - 1) / 2)
@@ -264,7 +305,8 @@ def preview_blink(base_path, ha_path, model, *, center=None, size=768, inverse_m
     with ExitStack() as stack:
         base, page = stack.enter_context(_open(base_path, 'base'))
         [(pixels, model)] = _open_layers(stack, [(ha_path, model)], (h, w))
-        rgb = _display(base[y0:y0+height, x0:x0+width, :3], page)
+        rgb = (_display(base[y0:y0+height, x0:x0+width, :3], page) if panorama is None
+               else panorama.display_patch(bbox))
         gray = np.empty((height, width), np.uint8)
         for section, x, y in _blocks(np.arange(x0, x0+width), np.arange(y0, y0+height), cancelled):
             signal, _, _, _ = _sample(pixels, model, x, y, inverse_map)
@@ -473,7 +515,7 @@ def _composite(base_path, layers, output_path, limit, strength, star_protection,
                region, overlap, inverse_map, cancelled, suppress_background, background_samples, view):
     if not (0 <= strength <= 1 and 0 <= star_protection <= 1) or overlap not in ('max', 'mean'):
         raise ValueError('强度或星点保护范围为 0–1，重叠方式为 max 或 mean')
-    if view not in ('base', 'emission', 'composite', 'all'):
+    if view not in ('base', 'emission', 'composite', 'all', 'gain'):
         raise ValueError('未知 Hα 预览模式')
     if view == 'base':
         layers, mask_path, region = [], None, None
@@ -534,9 +576,11 @@ def _composite(base_path, layers, output_path, limit, strength, star_protection,
                 emission_view = np.zeros(shape, np.uint8) if shared else result
                 if not shared:
                     emission_view.fill(0)
+        elif view == 'gain':
+            result = stack.enter_context(_output(output_path, (h, w), np.uint16, 'minisblack', (), dict(metadata=None)))
         else:
             result = stack.enter_context(_output(output_path, base.shape, base.dtype, 'rgb',
-                                                 page.extrasamples, tiff_color_options(page)))
+                                                 ('unassalpha',) if page.extrasamples else (), tiff_color_options(page)))
         maximum = float(np.iinfo(page.dtype).max)
         sky = None
         rgb_halos = None
@@ -575,6 +619,8 @@ def _composite(base_path, layers, output_path, limit, strength, star_protection,
                 _balance_layers(sources, bx[allowed], by[allowed], inverse_map, cancelled)
         for section, x, y in _blocks(xs, ys, cancelled):
             block = sampled.pixels[section].copy() if sampled is not None else base_pixels()[y, x]
+            if view == 'gain':
+                result[section] = 0
             if shared:
                 base_view[section] = _display(block[..., :3], page)
             if strength and sources:
@@ -610,9 +656,11 @@ def _composite(base_path, layers, output_path, limit, strength, star_protection,
                     delta = (1 - rgb[..., 0]) * np.clip(amount, 0., 1.)
                     if view == 'emission' or shared:
                         emission_view[section, :, 0][active] = _quantize(np.arcsinh(32*delta) / np.arcsinh(32.), np.uint8)
-                    if view != 'emission':
+                    if view == 'gain':
+                        result[section][active] = _quantize(amount, np.uint16)
+                    elif view != 'emission':
                         block[..., 0][active] = _quantize(rgb[..., 0] + delta, block.dtype)
-            if view == 'emission':
+            if view in ('emission', 'gain'):
                 continue
             if output_path is None:
                 result[section] = _display(block[..., :3], page)
@@ -629,9 +677,9 @@ def _composite(base_path, layers, output_path, limit, strength, star_protection,
 
 def export_composite(base_path, layers, output_path, *, strength=1., star_protection=.7,
                      mask_path=None, region=None, overlap='max', inverse_map=None, cancelled=None,
-                     suppress_background=True, background_samples=None):
+                     suppress_background=True, background_samples=None, gain_only=False):
     return _composite(base_path, layers, output_path, None, strength, star_protection,
-                      mask_path, region, overlap, inverse_map, cancelled, suppress_background, background_samples, 'composite')
+                      mask_path, region, overlap, inverse_map, cancelled, suppress_background, background_samples, 'gain' if gain_only else 'composite')
 
 
 def preview_composite(base_path, layers, *, max_size=1000, strength=1., star_protection=.7,

@@ -1,6 +1,11 @@
 """File bindings used by the Hα page and by project Save As."""
+from copy import deepcopy
 import hashlib
 import json
+
+
+DEFAULT_SETTINGS = {"strength": 100, "protection": 70, "overlap": "max", "region": None, "mask_path": None,
+                    "project_mask": False, "suppress_background": True}
 
 
 def project_signature(record):
@@ -27,6 +32,29 @@ def adopted_record(project):
     return None
 
 
+def shared_state(project):
+    """Derive the draft canvas exclusively from the active project reference."""
+    metadata = project.get("meteorcraft_ui") or {}
+    reference = metadata.get("selected_reference") or {}
+    draft = metadata.get("ha")
+    state = deepcopy(draft) if isinstance(draft, dict) else {}
+    base = None
+    if reference.get("image") and reference["image"] == project.get("reference"):
+        if reference.get("flavor") == "external" and reference.get("image_signature"):
+            base = dict(kind="external", path=reference["image"], signature=reference["image_signature"][1:])
+        elif signature := project_signature(adopted_record(project)):
+            base = dict(kind="project", signature=signature)
+    if state.get("base") != base:
+        state["base"] = base
+        state["layers"] = [{key: row[key] for key in ("path", "signature", "include", "mode") if key in row}
+                           for row in state.get("layers", []) if isinstance(row, dict)]
+        settings = state.setdefault("settings", {})
+        settings.update(region=None, mask_path=None)
+        settings.pop("project_mask", None)
+        state.pop("composite", None)
+    return state
+
+
 def _file_rows(state):
     layers = state.get("layers")
     return [row for row in (state.get("base"), *(layers if isinstance(layers, list) else []))
@@ -50,6 +78,54 @@ def remap_bindings(original, rebound, map_path):
             signature = project_signature(adopted_record(rebound))
             if signature:
                 copied["base"]["signature"] = signature
+
+
+def refresh_reimport(document, item, stamp):
+    """Keep the user's controls, but register replacement pixels afresh."""
+    from pathlib import Path
+    path = Path(item["path"])
+    state = document.get("meteorcraft_ui", {}).get("ha", {})
+    for layer in state.get("layers", []):
+        if Path(layer["path"]) == path and layer.get("signature") != stamp:
+            layer.update(signature=stamp, status="pending", model=None, coverage=None,
+                         metrics=None, error="", output=None, export_error="")
+            return True
+    return False
+
+
+def sync_material_layers(document, before, after):
+    """Change only material rows touched by the operation; keep the registration payload."""
+    from pathlib import Path
+
+    previous = {s["id"]: s for s in before if s.get("usage") == "ha"}
+    current = {s["id"]: s for s in after if s.get("usage") == "ha"}
+    if not previous and not current:
+        return
+    metadata = document.setdefault("meteorcraft_ui", {})
+    state = metadata.get("ha")
+    if not isinstance(state, dict):
+        state = metadata["ha"] = {}
+    if not isinstance(state.get("layers"), list):
+        state["layers"] = []
+    layers = state["layers"]
+    by_path = {Path(row["path"]): row for row in layers if isinstance(row, dict) and isinstance(row.get("path"), str)}
+    for key, source in previous.items():
+        if key not in current and (old := by_path.get(Path(source["path"]))) is not None:
+            layers.remove(old)
+    for key, source in current.items():
+        path = Path(source["path"])
+        row = by_path.get(Path(previous.get(key, source)["path"]))
+        if row is None:
+            row = {"path": str(path)}
+            layers.append(row)
+        if "signature" not in row or Path(row["path"]) != path:
+            try:
+                stat = path.stat()
+                row["signature"] = [stat.st_size, stat.st_mtime_ns]
+            except OSError:
+                row["signature"] = None
+            row["path"] = str(path)
+        row["include"] = source.get("ha_enabled", source.get("enabled", True))
 
 
 def input_paths(state):

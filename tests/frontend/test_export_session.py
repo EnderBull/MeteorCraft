@@ -162,6 +162,41 @@ class MeteorExportTest(ExportCase, unittest.TestCase):
         self.assertNotEqual(self.session.export_status["status"], "completed")
         self.assertFalse(self._run("export_inspect")["inspection"]["can_export"])
 
+    def test_celestial_project_with_optional_ha_products(self):
+        from meteor_align.project import signature
+        from meteor_align.ha_adoption import reference_binding
+        from meteorcraft_ui.application.ha import DEFAULT_SETTINGS
+        from meteorcraft_ui.ui.ha_jobs import adopt_effect
+        _, base, _ = self._project()
+        signal = np.full((384, 512), 18000, np.uint16)
+        ha = self.folder / "ha.tif"
+        tifffile.imwrite(ha, signal)
+        self.session.set_ha_state(dict(base=dict(kind="external", path=str(base), signature=signature(base)[1:]),
+                                       layers=[dict(path=str(ha), signature=signature(ha)[1:],
+                                                    mode="identity", model={"kind": "identity"}, status="ready")]))
+        self.session.set_export_settings(dict(output_directory=str(self.folder), background=False, ha_aligned=True))
+        record = self.session.project["meteorcraft_ui"]["selected_reference"]
+        layers = self.session.project["meteorcraft_ui"]["ha"]["layers"]
+        mask = self.folder / "sky.tif"
+        tifffile.imwrite(mask, np.full(signal.shape, 255, np.uint8))
+        options = dict(DEFAULT_SETTINGS, suppress_background=False, mask_path=str(mask))
+        effect = adopt_effect(base, layers, options, None, reference_binding(record),
+                              self.session.files_dir, "test", lambda: False)
+        before = self._run("export_preview", {"view": "base"})["pixels"].copy()
+        self.session.set_ha_adoption(effect)
+        after = self._run("export_preview", {"view": "base"})["pixels"]
+        self.assertGreater(int(after[0, 0, 0]), int(before[0, 0, 0]))
+        np.testing.assert_array_equal(after[..., 1:], before[..., 1:])
+        report = self._run("export_inspect")["inspection"]
+        self.assertTrue(report["can_export"], report)
+        result = self._run("export_run")
+        products = {p["key"]: p for p in result["delivery"]["files"]}
+        self.assertEqual(set(products), {"base", "meteors", "composite", "ha_aligned"})
+        aligned = tifffile.imread(products["ha_aligned"]["path"])
+        np.testing.assert_array_equal(aligned[..., 0], signal)
+        enhanced = tifffile.imread(products["base"]["path"])
+        self.assertGreater(int(enhanced[0, 0, 0]), int(enhanced[0, 0, 1]))
+
     def test_external_rgb_bottom_and_clip_decision_bound_to_selection(self):
         _, bottom, _ = self._project(
             external_rgb=True, offset=-90,

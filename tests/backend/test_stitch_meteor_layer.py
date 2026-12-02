@@ -223,6 +223,37 @@ class StitchLayerTest(unittest.TestCase):
                     self.assertFalse(layer.any())
                     np.testing.assert_array_equal(composite, base)
 
+            # Bind a native 2x gain plane to this cropped panorama, then compare three independent outputs.
+            from meteor_align.ha_adoption import reference_binding
+            native = np.zeros((128, 128), np.uint16)
+            native[36:88, 16:78] = 32000
+            plane = out / "gain.tif"
+            tifffile.imwrite(plane, native)
+            pitch, offset = target_sky.coordinates(composition, (128,128))
+            effect = dict(plane=signature(plane), size=[128,128], grid=[pitch, list(offset)],
+                          reference=reference_binding(record))
+            project["meteorcraft_ui"]["ha_adoption"] = effect
+            model["candidates"] = [cross]
+            plan = formal.PairPlan(composition, (64,64), chart, [], [],
+                                   [(source, model, [cross["source"]])], sky, ha_effect=effect)
+            stage = out/"ha"
+            stage.mkdir()
+            formal.write_pair(target, plan, {"percent":100}, out, stage, lambda _:None, lambda:False, include_base=True)
+            enhanced = tifffile.imread(stage/"全景底图.tif")
+            composite = tifffile.imread(stage/"流星合成图.tif")
+            layer = tifffile.imread(stage/"流星透明层.tif")
+            self.assertGreater(enhanced[23,30,0], base[23,30,0])
+            np.testing.assert_array_equal(layer, tifffile.imread(out/"formal-0"/"流星透明层.tif"))
+            np.testing.assert_array_equal(np.rint(enhanced[...,:3]*(1-layer[...,3:]/65535) +
+                                                  layer[...,:3]*(layer[...,3:]/65535)), composite[...,:3])
+            with patch("meteor_align.stitch_meteor_layer.geometry", return_value=(chart,pto,[stamp])):
+                np.testing.assert_array_equal(preview_composite(project, lambda:False), display_pixels(composite,False,profile))
+            with patch.object(formal, "geometry", return_value=(chart,pto,[stamp,signature(target)])):
+                viewport = MeteorViewportSource(project, preview_seams=seams)
+                renderer = viewport.renderer(composition, (64,64), [target])
+                actual = renderer.composite_window(base[19:39,7:41], (7,19,41,39), profile, lambda:False)
+                np.testing.assert_array_equal(actual, display_pixels(composite[19:39,7:41],False,profile))
+
 
 class LongitudeSeamTest(unittest.TestCase):
     def setUp(self):
