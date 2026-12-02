@@ -8,6 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from meteor_align.project import signature
 from meteorcraft_ui.application.session import ProjectError, ProjectSession
 from tests.frontend.package_fixture import read_project, write_project
 from meteorcraft_ui.stitching import _saved_alignment, _signature, _SOLVER
@@ -32,6 +33,41 @@ class ProjectSessionTest(unittest.TestCase):
         session = ProjectSession(self.backend_root)
         self.addCleanup(session.close)
         return session
+
+    def test_ha_inputs_and_settings_survive_save_as(self):
+        self.session.create("原工程", self.directory)
+        base = self.directory / "外部底图.tif"
+        base.write_bytes(b"base")
+        original = self.session.path
+        old_assets = self.session.files_dir / "layers"
+        old_assets.mkdir()
+        ha = old_assets / "天鹅座.tif"
+        ha.write_bytes(b"ha")
+        mask = old_assets / "地景遮罩.tif"
+        mask.write_bytes(b"mask")
+        state = {"base": {"kind": "external", "path": str(base), "signature": signature(base)[1:]},
+                 "layers": [{"path": str(ha), "signature": signature(ha)[1:], "model": {"kind": "identity"}}],
+                 "settings": {"mask_path": str(mask), "strength": 60}}
+        self.session.set_ha_state(state)
+        self.session.set_last_page("ha")
+        self.session.save()
+        self.session.close()
+        self.session.open(original)
+        destination = self.directory / "副本.mcproj"
+        self.session.save_as(destination)
+        self.session.close()
+        self.session.open(destination)
+        cloned = self.session.project["meteorcraft_ui"]["ha"]
+        copied_assets = self.session.files_dir / "layers"
+        self.assertEqual(cloned["layers"][0]["path"], str(copied_assets / ha.name))
+        self.assertEqual(cloned["settings"]["mask_path"], str(copied_assets / mask.name))
+        self.assertEqual((copied_assets / ha.name).read_bytes(), b"ha")
+        self.assertEqual((copied_assets / mask.name).read_bytes(), b"mask")
+        self.assertEqual(cloned["base"], state["base"])
+        self.assertEqual(cloned["layers"][0]["signature"], signature(copied_assets / ha.name)[1:])
+        self.assertEqual(cloned["layers"][0]["model"], {"kind": "identity"})
+        self.assertEqual(cloned["settings"]["strength"], 60)
+        self.assertEqual(self.session.last_page, "ha")
 
     def test_camera_solution_survives_save_as_and_checks_order_identity_and_payload(self):
         paths = [self.directory / name for name in ("原片一.tif", "原片二.tif")]

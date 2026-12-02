@@ -48,6 +48,14 @@ Projects store asset paths, composition settings, and review decisions so you ca
 | 4. Review | Keep, reject, or manually add trails, inspect the group composite preview, and zoom in to verify placement and masking. |
 | 5. Export | Choose bit depth, resolution, output folder, and desired layers, then export. |
 
+## Hα alignment and blending (source build)
+
+Open a project and choose **Hα 对齐与叠加** in the sidebar. Use an external RGB TIFF or the project's adopted panorama as the fixed canvas. For a project panorama, MeteorCraft renders the adopted composition at native resolution on first use. The Hα workflow accepts 8-bit and 16-bit integer TIFFs. RGB TIFFs with a transparency channel must use straight (unassociated) alpha.
+
+Add Hα TIFFs from different sky regions and register them in one batch. Each image uses its red channel or its original monochrome channel. Automatic registration checks star identities against neighboring stars. If several initial placements are close, it checks each against the image data. Ambiguous placements can be resolved with manual star pairs. When enough pairs are available, it compares the initial geometry with a locally corrected warp using held-out stars. Click one aligned thumbnail to inspect its coverage and 95th-percentile error. Click a point within the coverage and use **原像素闪烁** to check whether the stars jump between frames at native resolution. The checkbox on each thumbnail controls whether that image participates in the blend. Failed images can be retried or matched manually. An image already registered to the exact canvas can use the identity mapping.
+
+Export each aligned image as a 16-bit grayscale TIFF with transparency for placement in a layer editor. Alternatively, preview and export a composite with adjustable strength, star protection and a region or sky mask. The base geometry stays fixed for both outputs.
+
 ## Running from Source & Packaging
 
 Prepare 64-bit Python 3.10 on Windows x64, then run the following from the repository root:

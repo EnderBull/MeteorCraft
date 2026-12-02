@@ -24,6 +24,7 @@ GLYPHS = {
     "materials": '<rect x="3" y="7" width="15" height="13" rx="2.5"/><path d="M7 4h12a2 2 0 0 1 2 2v10M5.5 17l3.5-4 3 3 2-2 2 2"/>',
     "panorama": '<path d="M2.5 6.5c5 3 14 3 19 0v11c-5-3-14-3-19 0z" stroke-linejoin="round"/>',
     "meteors": '<path d="M3 20 15 8M9 19l6-6" stroke-linecap="round"/><circle cx="18" cy="6" r="2.5"/>',
+    "ha": '<path d="M2 17h5l3-4 3 2 3-11 2 13h4" stroke-linecap="round" stroke-linejoin="round"/>',
     "export": '<path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" stroke-linecap="round" stroke-linejoin="round"/>',
     "appearance": '<circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 0 0 16z" fill="currentColor"/>',
     "performance": ('<rect x="6" y="6" width="12" height="12" rx="2"/><rect x="10" y="10" width="4" height="4" rx=".5"/>'

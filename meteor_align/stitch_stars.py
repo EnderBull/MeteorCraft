@@ -210,14 +210,17 @@ def _camera_trials(w, h, square, equivalent):
     return list(dict.fromkeys(trials))
 
 
-def solve_photo(path, cancelled):
+def solve_photo(path, cancelled, *, measurements=None):
     import tifffile
     with tifffile.TiffFile(path) as tif:
         page = tif.pages[0]
-        h,w = page.shape[:2]
+        h,w = page.imagelength, page.imagewidth
         equivalent = _equivalent_mm(page.tags)
     square = min(w,h)/max(w,h)>.94
-    points,size = peaks(path, sky_disk=(.495,.49,.34) if square else None, upper=not square)
+    points,size = (peaks(path, sky_disk=(.495,.49,.34) if square else None, upper=not square)
+                   if measurements is None else measurements)
+    if len(points) < 12:
+        raise ValueError("素材可辨星点不足，请在重叠天空补选同名星。")
     trials = _camera_trials(w, h, square, equivalent)
     catalog = engine().star_table[:,2:5].astype(float)
     tree = cKDTree(catalog)

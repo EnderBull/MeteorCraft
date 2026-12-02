@@ -1,10 +1,10 @@
 """可选的局部星核拟合，避免宽窗口内邻星直接拉动质心。"""
 import numpy as np
-from scipy.optimize import least_squares
-from .core import star_points
 
 
 def fitted_star_points(image,sky_mask=None):
+    from scipy.optimize import least_squares
+    from .core import star_points
     seeds=star_points(image,sky_mask=sky_mask);points=[]
     yy,xx=np.mgrid[-5:6,-5:6]
     for x,y in seeds:
@@ -64,3 +64,23 @@ def _processed_star_detections(image, sky_mask, max_stars, include_shape, includ
     shape_rejected = centers(stars[inside & ~shape_ok]) if include_shape else None
     cap_rejected = centers(ranked[max_stars:]) if include_cap else None
     return fitted, shape_rejected, cap_rejected
+
+
+def native_star_tile(chunk, origin, bounds, per_tile):
+    """Measure one overlapping tile and keep the stars owned by its centre region."""
+    import cv2
+    plane = chunk if chunk.ndim == 2 else cv2.cvtColor(chunk[..., :3], cv2.COLOR_RGB2GRAY)
+    mask = None
+    if chunk.ndim == 3 and chunk.shape[2] == 4:
+        mask = (chunk[..., 3] == np.iinfo(chunk.dtype).max).astype(np.uint8)
+    if mask is not None and not mask.any():
+        return None
+    pts = processed_star_points(plane, mask, max_stars=per_tile)
+    if not len(pts):
+        return None
+    ij = np.rint(pts).astype(int)
+    brightness = plane[ij[:, 1], ij[:, 0]]
+    pts += origin
+    left, top, right, bottom = bounds
+    inside = ((pts >= [left, top]) & (pts < [right, bottom])).all(axis=1)
+    return np.column_stack((pts[inside], brightness[inside]))

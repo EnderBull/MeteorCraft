@@ -1,0 +1,201 @@
+"""Single-row contact sheet for Hα emission previews."""
+from PyQt5.QtCore import QRect, QRectF, QSize, Qt, QTimer
+from PyQt5.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
+from PyQt5.QtWidgets import QAbstractItemView, QFrame, QListView, QListWidget, QStyle, QStyledItemDelegate
+
+from .ha_thumbnails import ThumbnailLoader
+from .theme import TOKENS
+
+
+SOURCE = Qt.UserRole
+SIGNATURE = SOURCE + 1
+STATUS = SOURCE + 2
+COVERAGE = SOURCE + 3
+CELL = QSize(178, 140)
+
+
+def thumbnail_key(index):
+    stamp = index.data(SIGNATURE)
+    return (index.data(SOURCE), tuple(stamp)) if stamp else None
+
+
+def card_rect(rect):
+    return rect.adjusted(2, 2, -6, -3)
+
+
+def check_rect(rect):
+    card = card_rect(rect)
+    return QRect(card.right() - 23, card.top() + 6, 18, 18)
+
+
+class LayerCard(QStyledItemDelegate):
+    def sizeHint(self, option, index):
+        return CELL
+
+    def editorEvent(self, event, model, option, index):
+        # The strip handles the painted indicator independently of item selection.
+        return False
+
+    def paint(self, painter, option, index):
+        view = self.parent()
+        key = thumbnail_key(index)
+        thumbs = view.loader.get(key) if key else None
+        enabled = index.data(Qt.CheckStateRole) == Qt.Checked
+        selected = bool(option.state & QStyle.State_Selected)
+        hovered = bool(option.state & QStyle.State_MouseOver)
+        painter.save()
+        painter.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        card = card_rect(option.rect)
+        shape = QPainterPath()
+        shape.addRoundedRect(QRectF(card), 7, 7)
+        painter.setClipPath(shape)
+        painter.fillPath(shape, QColor(TOKENS["surface_card_hover" if hovered else "surface_card"]))
+        image = QRect(card.left(), card.top(), card.width(), card.height() - 43)
+        painter.fillRect(image, QColor(TOKENS["canvas"]))
+        if thumbs:
+            pixmap = thumbs[0 if enabled else 1]
+            size = pixmap.size().scaled(image.size(), Qt.KeepAspectRatio)
+            dest = QRect(0, 0, size.width(), size.height())
+            dest.moveCenter(image.center())
+            painter.drawPixmap(dest, pixmap)
+        else:
+            painter.setPen(QColor(TOKENS["canvas_text_secondary"]))
+            missing = not key or view.loader.failed(key)
+            painter.drawText(image, Qt.AlignCenter, "缩略图不可用" if missing else "正在载入…")
+
+        indicator = check_rect(option.rect)
+        painter.setBrush(QColor(TOKENS["accent"]) if enabled else QColor(15, 15, 15, 224))
+        painter.setPen(QPen(QColor(TOKENS["accent"] if enabled else "#bbbbbb"), 1.2))
+        painter.drawRoundedRect(indicator, 4, 4)
+        if enabled:
+            mark = QPainterPath()
+            mark.moveTo(indicator.x()+4, indicator.y()+9)
+            mark.lineTo(indicator.x()+8, indicator.y()+13)
+            mark.lineTo(indicator.x()+14, indicator.y()+5)
+            painter.setPen(QPen(QColor(TOKENS["on_accent"]), 2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            painter.setBrush(Qt.NoBrush)
+            painter.drawPath(mark)
+
+        footer = QRect(card.left()+8, image.bottom()+3, card.width()-16, 18)
+        font = QFont(option.font)
+        font.setPixelSize(12)
+        font.setWeight(QFont.DemiBold)
+        painter.setFont(font)
+        painter.setPen(QColor(TOKENS["text_primary"]))
+        name = painter.fontMetrics().elidedText(index.data(Qt.DisplayRole), Qt.ElideMiddle, footer.width())
+        painter.drawText(footer, Qt.AlignVCenter | Qt.AlignLeft, name)
+        line = footer.translated(0, 17)
+        font.setWeight(QFont.Normal)
+        font.setPixelSize(11)
+        painter.setFont(font)
+        status = index.data(STATUS)
+        painter.setPen(QColor(TOKENS["st_err" if status in ("处理失败", "文件已变化") else "text_secondary"]))
+        painter.drawText(line, Qt.AlignLeft | Qt.AlignVCenter, status)
+        painter.setPen(QColor(TOKENS["text_secondary"]))
+        painter.drawText(line, Qt.AlignRight | Qt.AlignVCenter, "覆盖 " + index.data(COVERAGE))
+        painter.setClipping(False)
+        painter.setBrush(Qt.NoBrush)
+        edge = "accent_outline" if selected else "surface_3"
+        painter.setPen(QPen(QColor(TOKENS[edge]), 2 if selected else 1))
+        painter.drawRoundedRect(QRectF(card).adjusted(.5, .5, -.5, -.5), 7, 7)
+        painter.restore()
+
+
+class HaStrip(QListWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setAccessibleName("Hα 素材缩略图栏")
+        self.setViewMode(QListView.ListMode)
+        self.setFlow(QListView.LeftToRight)
+        self.setWrapping(False)
+        self.setUniformItemSizes(True)
+        self.setGridSize(CELL)
+        self.setSpacing(0)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setStyleSheet("QListWidget { background: transparent; border: 0; padding: 0; }")
+        self.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.setFixedHeight(CELL.height() + self.horizontalScrollBar().sizeHint().height() + 2)
+        self.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.setAcceptDrops(False)
+        self.viewport().setAcceptDrops(False)
+        self.setMouseTracking(True)
+        self.loader = ThumbnailLoader(self)
+        self.loader.ready.connect(self._thumbnail_ready)
+        self.setItemDelegate(LayerCard(self))
+        self._pressed_check = None
+        self._refresh = QTimer(self)
+        self._refresh.setSingleShot(True)
+        self._refresh.timeout.connect(self._request_visible)
+        self.horizontalScrollBar().valueChanged.connect(self.schedule)
+
+    def schedule(self):
+        self._refresh.start(0)
+
+    def _visible_rows(self):
+        left = self.horizontalScrollBar().value()
+        return range(left // CELL.width(), min(self.count(), (left + self.viewport().width()) // CELL.width() + 1))
+
+    def _request_visible(self):
+        keys = (thumbnail_key(self.model().index(row, 0)) for row in self._visible_rows())
+        self.loader.set_visible([key for key in keys if key] if self.isVisible() else [])
+
+    def _thumbnail_ready(self, key):
+        for row in self._visible_rows():
+            index = self.model().index(row, 0)
+            if thumbnail_key(index) == key:
+                self.viewport().update(self.visualRect(index))
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.schedule()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self.loader.set_visible([])
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.schedule()
+
+    def wheelEvent(self, event):
+        bar = self.horizontalScrollBar()
+        if bar.maximum() and not (event.angleDelta().x() or event.pixelDelta().x()):
+            delta = event.pixelDelta().y() or round(event.angleDelta().y() * CELL.width() / 120)
+            bar.setValue(bar.value() - delta)
+            event.accept()
+            return
+        super().wheelEvent(event)
+
+    def mousePressEvent(self, event):
+        index = self.indexAt(event.pos())
+        if (event.button() == Qt.LeftButton and index.isValid()
+                and check_rect(self.visualRect(index)).adjusted(-3, -3, 3, 3).contains(event.pos())):
+            self._pressed_check = self.item(index.row())
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._pressed_check is not None and event.button() == Qt.LeftButton:
+            item, self._pressed_check = self._pressed_check, None
+            index = self.indexAt(event.pos())
+            if (index.isValid() and self.item(index.row()) is item
+                    and check_rect(self.visualRect(index)).adjusted(-3, -3, 3, 3).contains(event.pos())):
+                self._toggle(item)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Space and self.currentItem():
+            self._toggle(self.currentItem())
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    @staticmethod
+    def _toggle(item):
+        item.setCheckState(Qt.Unchecked if item.checkState() == Qt.Checked else Qt.Checked)

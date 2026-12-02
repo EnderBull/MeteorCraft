@@ -334,12 +334,13 @@ def prepare(record, cancelled, progress):
     return result
 
 
-def solve(path,prepared,cancelled):
+def solve(path,prepared,cancelled, *, measurements=None):
     chart,orient,co,targets,base_seeds,anchors,frames,_=prepared
     # Extra anchors belong to this photo and must not affect any later solve.
     anchors = anchors.copy()
     frames = {**frames, 'scanned': frames['scanned'].copy()}
-    photo,points,seeds=solve_photo(path,cancelled)
+    photo,points,seeds=(solve_photo(path,cancelled) if measurements is None else
+                        solve_photo(path,cancelled,measurements=measurements))
     catalog=engine().star_table
     hip=engine().star_catalog_IDs.reshape(-1)
     rays=camera_rays(points,np.array(photo['size']),photo['kind'],photo['focal'],np.array(photo['params']))
@@ -395,8 +396,17 @@ def solve(path,prepared,cancelled):
     return model,dict(holdout_stars=len(use),holdout_median_px=float(np.median(errors)),
                       holdout_p95_px=float(np.percentile(errors,95)))
 
-def manual_fit(source,target,size,chart):
+def manual_fit(source,target,size,chart, *, holdout=None, estimate_focal=False):
     """Reserve distributed pairs before solving the new photograph's camera."""
+    model, metrics = fit_camera_candidate(source,target,size,chart,holdout=holdout,estimate_focal=estimate_focal)
+    p95 = metrics['holdout_p95_px']
+    if p95 > 3*chart['size'][0]/1600:
+        raise ValueError(f"补点后的留出星 P95 {p95:.2f} px，请检查点序或在轨迹周围增加同名星。")
+    return model, metrics
+
+
+def fit_camera_candidate(source,target,size,chart, *, holdout, estimate_focal):
+    """Fit a physical camera. Callers must validate accuracy before adopting it."""
     from scipy.spatial.transform import Rotation
     source,target=np.asarray(source,float),np.asarray(target,float)
     size=np.asarray(size,float)
@@ -411,10 +421,21 @@ def manual_fit(source,target,size,chart):
         if sv[1]<.07*sv[0]:
             raise ValueError("星点接近直线，请在两侧补点。")
     direction=chart_rays(target,chart)
-    hold=np.arange(len(source))%4==0
+    hold=np.arange(len(source))%4==0 if holdout is None else np.asarray(holdout, dtype=bool)
+    if hold.shape != (len(source),) or hold.sum()<2 or (~hold).sum()<4:
+        raise ValueError("留出星分布不足，请在重叠区四周补点。")
+    focal = size[0]*.4
+    if estimate_focal:
+        # The angular scale of training pairs also supports narrow telescope fields.
+        from scipy.spatial.distance import pdist
+        sample = np.flatnonzero(~hold)
+        sample = sample[np.linspace(0,len(sample)-1,min(100,len(sample)),dtype=int)]
+        angles = 2*np.arcsin(np.clip(pdist(direction[sample])/2,0,1))
+        usable = angles > 1e-7
+        if usable.any():
+            focal = float(np.median(pdist(source[sample])[usable]/angles[usable]))
     best=None
     for kind in ('rectilinear','equidistant'):
-        focal=size[0]*.4
         zero=np.zeros(8)
         initial=rotation(camera_rays(source[~hold],size,kind,focal,zero),direction[~hold])
         def make(v):
@@ -437,8 +458,8 @@ def manual_fit(source,target,size,chart):
     p95=float(np.percentile(errors[hold],95))
     camera = model['camera']
     physical = monotone(source,size,camera['kind'],camera['focal'],np.array(camera['params']))
-    if not physical or not np.isfinite(errors).all() or p95>3*chart['size'][0]/1600:
-        raise ValueError(f"补点后的留出星 P95 {p95:.2f} px，请检查点序或在轨迹周围增加同名星。")
+    if not physical or not np.isfinite(errors).all():
+        raise ValueError("拟合的镜头投影不可逆或星点落在无效区域。")
     model['holdout']=[dict(source=a.tolist(),target=b.tolist(),predicted=c.tolist())
                       for a,b,c in zip(source[hold],target[hold],pred[hold])]
     return model,dict(point_count=len(source),holdout_stars=int(hold.sum()),holdout_p95_px=p95,

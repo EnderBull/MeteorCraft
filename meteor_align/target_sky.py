@@ -144,7 +144,7 @@ def coordinates(composition, size):
     return scale, offset
 
 
-def clip_signal(mask, transform, area, alpha, flux):
+def sample_mask(mask, transform, area):
     ys, xs = area
     if transform is None:
         coverage = mask[area]
@@ -171,5 +171,9 @@ def clip_signal(mask, transform, area, alpha, flux):
                     xx, yy = np.meshgrid((tx-left).astype(np.float32), (ty-top).astype(np.float32))
                     coverage[row:row+len(ty), col:col+len(tx)] = cv2.remap(
                         mask[top:bottom,left:right], xx, yy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-    weight = coverage.astype(np.float32)/255
+    return coverage
+
+
+def clip_signal(mask, transform, area, alpha, flux):
+    weight = sample_mask(mask, transform, area).astype(np.float32)/255
     return alpha*weight, flux*weight[..., None]

@@ -80,7 +80,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertTrue(path.is_file())
         self.assertEqual(path.suffix, ".mcproj")
         self.assertFalse(path.with_name(path.stem + "_files").exists())
-        for page in ("panorama", "meteors", "export", "settings", "materials"):
+        for page in ("panorama", "meteors", "ha", "export", "settings", "materials"):
             self.window.show_project(self.session.name, str(path), self.session.dirty, page=page)
             self.window.page_requested.emit(page)
             self.app.processEvents()

@@ -17,7 +17,7 @@ from meteor_align import stitch_meteor, target_sky
 from meteor_align.preview_seams import PreviewSeams
 from meteor_align.project import signature
 from meteorcraft_ui import __version__
-from meteorcraft_ui.application import project_package, reference_actions
+from meteorcraft_ui.application import ha, project_package, reference_actions
 from meteorcraft_ui.application.calibration_actions import capture
 from meteorcraft_ui.application.panorama import signatures_current
 from meteorcraft_ui.application.recovery import RecoveryStore
@@ -104,6 +104,11 @@ class ProjectPackageTests(unittest.TestCase):
 
     def test_move_rename_and_save_as_preserve_all_adopted_assets(self):
         self.populate()
+        original_binding = ha.project_signature(ha.adopted_record(self.session.project))
+        self.session.set_ha_state({"base": {"kind": "project", "signature": original_binding}})
+        cache = self.session.files_dir / "ha-reference"
+        cache.mkdir()
+        (cache / "native.tif").write_bytes(b"reproducible render")
         self.session.save()
         original = self.session.path
         workspace = self.session.files_dir
@@ -113,6 +118,7 @@ class ProjectPackageTests(unittest.TestCase):
                              {"format": "meteorcraft-project", "format_version": 1, "app_version": __version__})
             self.assertTrue(all(i.compress_type == ZIP_STORED for i in archive.infolist()))
             self.assertFalse(any(n.endswith("obsolete.tif") or n.endswith(self.source.name) for n in archive.namelist()))
+            self.assertFalse(any(n.startswith("files/ha-reference/") for n in archive.namelist()))
             document = json.loads(archive.read("project.json"))
             self.assertNotIn(str(workspace), json.dumps(document, ensure_ascii=False).replace("\\\\", "\\"))
             self.assertTrue(document["reference"].startswith("files/panoramas/"))
@@ -124,13 +130,39 @@ class ProjectPackageTests(unittest.TestCase):
         original.rename(moved)
         self.session.open(moved)
         self.assert_assets()
+        def assert_ha_binding():
+            project = self.session.project
+            current = ha.project_signature(ha.adopted_record(project))
+            self.assertIsNotNone(current)
+            self.assertNotEqual(current, original_binding)
+            self.assertEqual(project["meteorcraft_ui"]["ha"]["base"]["signature"], current)
+        assert_ha_binding()
         destination = moved.parent / "备份"
         self.session.save_as(destination)
         self.assertEqual(self.session.path, destination.with_suffix(".mcproj"))
+        assert_ha_binding()
         self.session.close()
         self.session.open(destination.with_suffix(".mcproj"))
         self.assert_assets()
+        assert_ha_binding()
         self.assertEqual(list(moved.parent.glob("*_files")), [])
+
+    def test_stale_ha_registrations_remain_stale_on_reopen(self):
+        self.populate()
+        layer = self.session.files_dir / "layer.tif"
+        layer.write_bytes(b"old")
+        self.session.set_ha_state({"base": {"kind": "project", "signature": "older-crop"},
+                                   "layers": [{"path": str(layer), "signature": signature(layer)[1:]}]})
+        layer.write_bytes(b"changed")
+        self.session.save()
+        original = self.session.path
+        self.session.close()
+        self.session.open(original)
+        project = self.session.project
+        state = project["meteorcraft_ui"]["ha"]
+        self.assertEqual(state["base"]["signature"], "older-crop")
+        self.assertNotEqual(ha.project_signature(ha.adopted_record(project)), state["base"]["signature"])
+        self.assertEqual(state["layers"][0]["signature"], [-1, -1])
 
     def test_recover_unsaved_assets_after_the_workspace_is_removed(self):
         self.populate(automatic=False)
