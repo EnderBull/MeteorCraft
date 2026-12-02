@@ -4,6 +4,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import time
 
@@ -16,11 +17,25 @@ from .scene_graph import fit_rotation
 
 
 def tool(name):
-    folder = Path(__file__).resolve().parents[1] / '.local/project-dependencies/hugin-2026/Hugin/bin'
-    path = folder / (name + '.exe')
-    if not path.is_file():
-        raise ValueError(f'缺少 Hugin 工具：{path}')
-    return str(path)
+    exe = name + '.exe'
+    bundled = Path(__file__).resolve().parents[1] / '.local/project-dependencies/hugin-2026/Hugin/bin' / exe
+    if bundled.is_file():
+        return str(bundled)
+    candidates = []
+    if env_dir := os.environ.get('HUGIN_BIN'):
+        candidates.append(Path(env_dir) / exe)
+    if found := shutil.which(exe) or shutil.which(name):
+        candidates.append(Path(found))
+    for root in (os.environ.get('ProgramFiles'), os.environ.get('ProgramFiles(x86)')):
+        if root:
+            candidates.append(Path(root) / 'Hugin/bin' / exe)
+    for path in candidates:
+        if path.is_file():
+            return str(path)
+    raise ValueError(
+        f'缺少 Hugin 工具：{bundled}。请安装 Hugin（并将 Hugin\\bin 加入 PATH 或设置 HUGIN_BIN），'
+        '或直接使用 Releases 提供的独立 MSI 安装包。'
+    )
 
 
 def project_samples(pto, count, size):
