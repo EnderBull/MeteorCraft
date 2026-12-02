@@ -14,10 +14,12 @@ from PyQt5.QtWidgets import (
 
 from . import ha_jobs
 from .materials import detail_group
+from .motion import highlight, reveal
 from .ha_view import HaCanvas, ManualPairsDialog, image_point, qimage
 from .panorama import CanvasZoomBar
 from .theme import TOKENS
 from .widgets import CanvasEmptyState, CanvasStage, PhotoStepper, frame, label, scroll_area, set_action_height
+from .workflow_motion import EmptyPreviewExit
 
 
 TIFF_FILTER = "TIFF 图像 (*.tif *.tiff)"
@@ -182,6 +184,9 @@ class HaPage(QWidget):
         self._adoption = adoption
         self._refresh_controls()
 
+    def confirm_base_adoption(self):
+        highlight(self.base_label if self.base_label.isVisible() else self.add_button)
+
     def _matches_target(self):
         base, target = self._state["base"], self._target
         if not base or not target or not self._base_current():
@@ -226,6 +231,8 @@ class HaPage(QWidget):
             return
         if self.busy:
             return
+        if not same_workspace:
+            self.empty_exit.reset()
         same_canvas = (same_workspace and state["base"] == self._state["base"] and
                        (state["base"] is None or state["base"]["kind"] != "project" or current == incoming))
         refresh_mode = self._preview_mode if same_workspace and self._overview else None
@@ -323,6 +330,7 @@ class HaPage(QWidget):
         self.go_panorama = self._button(PANORAMA_LINK, self.panorama_requested.emit)
         self.empty_canvas.add_action(self.go_panorama)
         self.canvas_stack.addWidget(self.empty_canvas)
+        self.empty_exit = EmptyPreviewExit(self.canvas_stack, self.empty_canvas)
         area = QWidget()
         layers = QGridLayout(area)
         layers.setContentsMargins(0, 0, 0, 0)
@@ -496,11 +504,12 @@ class HaPage(QWidget):
 
     def step_photo(self, delta):
         index = self._photo_index + delta
-        if self.busy or not 0 <= index < len(self._state["layers"]):
+        if self.busy or not delta or not 0 <= index < len(self._state["layers"]):
             return
         self._photo_index = index
         self.image.setFocus(Qt.OtherFocusReason)
         self._photo_changed()
+        highlight(self.stepper.filename)
 
     def _photo_changed(self):
         self._point = self._sampling_path = self._region_start = None
@@ -545,8 +554,17 @@ class HaPage(QWidget):
         if single:
             self.stepper.set_photo(self._photo_index, len(layers), Path(current["path"]).name,
                                    enabled, self._status_of(current, base_current))
-        self.canvas_stack.setCurrentWidget(self.image if base or single else self.empty_canvas)
-        self.zoom_bar.setVisible(bool(base or single))
+        has_context = bool(base or single)
+        show_image = has_context and self.empty_exit.seen
+        self.canvas_stack.setCurrentWidget(self.image if show_image else self.empty_canvas)
+        self.zoom_bar.setVisible(show_image)
+        self.go_panorama.setVisible(not has_context)
+        if not show_image:
+            hint = PANORAMA_HINT
+            if has_context:
+                hint = "正在读取预览…" if self.busy else "等待有效预览。"
+            if self.canvas_hint.text() != hint:
+                self.canvas_hint.setText(hint)
         self.inspector_details.setVisible(bool(base or layers))
         self.setFocusProxy(self.image if base or single else self.go_panorama)
         self.go_panorama.setEnabled(not self.busy)
@@ -869,8 +887,11 @@ class HaPage(QWidget):
         self._job = None
         self.processing_changed.emit(False, 0, 0, "", False)
         worker.deleteLater()
-        if worker.result is not None and (partial or not worker.cancel.is_set()):
-            callback(worker.result)
+        if worker.result is not None:
+            if partial:
+                callback(worker.result, cancelled=worker.cancel.is_set())
+            elif not worker.cancel.is_set():
+                callback(worker.result)
         if (worker.error or worker.cancel.is_set()) and self._overview and self._overview[1] == "coarse":
             self._overview = (self._preview_cache["base"][1], "base") if "base" in self._preview_cache else None
             self._show_overview(keep_position=True)
@@ -885,11 +906,15 @@ class HaPage(QWidget):
 
     def _merge_layers(self, updates):
         keyed = {update["path"]: update for update in updates}
+        changed = False
         for layer in self._state["layers"]:
-            layer.update(keyed.get(layer["path"], {}))
+            update = keyed.get(layer["path"], {})
+            changed |= any(layer.get(key) != value for key, value in update.items())
+            layer.update(update)
         if any("model" in update for update in updates):
             self._invalidate_preview_cache()
         self._persist()
+        return changed
 
     def _register_pending(self):
         pending = [layer for layer in self._state["layers"] if layer["status"] != "ready"]
@@ -903,11 +928,13 @@ class HaPage(QWidget):
 
         previous_overview = self._overview
 
-        def settled(result):
+        def settled(result, *, cancelled=False):
             self._image_size, updates = result
-            self._merge_layers(updates)
+            changed = self._merge_layers(updates)
             ready = sum(update["status"] == "ready" for update in updates)
             self._message(f"{ready} 张对齐，{len(updates) - ready} 张处理失败。选择单片查看详情。")
+            if changed and ready and not cancelled:
+                highlight(self.activity_hint)
             if self._overview and self._overview[1] == "coarse":
                 self._overview = (self._preview_cache["base"][1], "base") if "base" in self._preview_cache else previous_overview
                 self._show_overview()
@@ -1148,8 +1175,15 @@ class HaPage(QWidget):
         if self._overview is not None:
             image, view = self._overview
             size = (image.width(), image.height()) if view == "raw" else self._image_size
+            leaving_empty = self.empty_exit.prepare(not image.isNull())
+            self.canvas_stack.setCurrentWidget(self.image)
             self.image.set_overview(image, size, keep_position=keep_position)
+            if leaving_empty:
+                self.zoom_bar.show()
+                self.empty_exit.play()
+                reveal(self.zoom_bar.scale)
         else:
+            self.empty_exit.prepare(False)
             self.image.set_image(None)
         self.detail.invalidate()
         self._update_region_overlay()

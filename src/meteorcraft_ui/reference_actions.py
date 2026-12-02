@@ -84,7 +84,7 @@ class ReferenceActions(QtCore.QObject):
 
     def _auto_switch(self):
         if self._automatic and self._update_key and not self.controller.busy:
-            self._switch_base()
+            self._switch_base(automatic=True)
 
     def _import_sky_mask(self):
         captured = self._capture()
@@ -121,7 +121,7 @@ class ReferenceActions(QtCore.QObject):
         self._dismissed_key = self._update_key
         self.window._meteors.base_update.hide()
 
-    def _switch_base(self, checked=False, *, open_meteors=False, via_ha=False):
+    def _switch_base(self, checked=False, *, open_meteors=False, via_ha=False, automatic=False):
         captured = self._capture()
         if captured is None or not self._update_key:
             return
@@ -135,6 +135,8 @@ class ReferenceActions(QtCore.QObject):
             self.controller._refresh()
             if open_meteors:
                 self._after_adopt(via_ha)
+            if not automatic:
+                self._confirm_base_change()
             return "已切换到新版底图。"
         self._start(captured, "正在核对并迁移流星落点…",
                     lambda cancelled: migrate(project, new, cancelled, verified_inputs=verified_inputs), complete)
@@ -221,13 +223,18 @@ class ReferenceActions(QtCore.QObject):
             self.window.show_error(error_text)
         self.controller.processing.flush_pending()
 
-    def _apply(self, captured, record, model=None):
+    def _apply(self, captured, record, model=None, *, after_apply=None):
         if self.worker.cancelled.is_set():
             return "已停止，工程未改动。"
-        if actions.apply(self.session, captured, record, model):
+        changed = actions.apply(self.session, captured, record, model)
+        if changed:
             if model is None:
                 self.sky_masks.adopted = self.sky_masks.current_key()
             self.controller._refresh()
+        if after_apply is not None:
+            after_apply()
+        if changed:
+            self._confirm_base_change()
             if model and model.get("kind") == "relative_panorama_target_v1":
                 return "已采用相对坐标底图。天球流星对齐需要 ICRS 底图，请保存工程。"
             if model:
@@ -296,6 +303,12 @@ class ReferenceActions(QtCore.QObject):
     def _after_adopt(self, via_ha):
         self.window._navigate("ha" if via_ha else "meteors")
 
+    def _confirm_base_change(self):
+        page = {"panorama": self.window._panorama, "ha": self.window._ha,
+                "meteors": self.window._meteors}.get(self.window.current_page)
+        if page is not None:
+            page.confirm_base_adoption()
+
     def _advance(self, via_ha):
         if self.window._panorama.showing_external:
             self._after_adopt(via_ha)
@@ -334,13 +347,12 @@ class ReferenceActions(QtCore.QObject):
             return
 
         def completed(record):
-            message = self._apply(captured, record)
-            if open_meteors:
+            def advance():
                 self._preview_signature = record["image_signature"]
                 self.button.setIcon(QtGui.QIcon(QtGui.QPixmap.fromImage(preview_image)))
                 self.window._meteors.show_adopted_preview(record["image_signature"], preview_image)
                 self._after_adopt(via_ha)
-            return message
+            return self._apply(captured, record, after_apply=advance if open_meteors else None)
 
         self._start(captured, "正在采用工程底图…", operation, completed)
 

@@ -4,15 +4,17 @@ from math import ceil
 from pathlib import Path
 
 import numpy as np
-from PyQt5.QtCore import QByteArray, QEvent, QRect, Qt
+from PyQt5.QtCore import QByteArray, QEvent, QPointF, QRect, Qt
 from PyQt5.QtGui import QColor, QIcon, QImage, QPainter, QPixmap
 from PyQt5.QtSvg import QSvgRenderer
 from PyQt5.QtWidgets import (
     QAbstractButton, QApplication, QFrame, QGraphicsDropShadowEffect, QHBoxLayout,
-    QLabel, QPushButton, QScrollArea, QSizePolicy, QStyle, QStyleOptionToolButton, QToolButton, QVBoxLayout, QWidget,
+    QLabel, QPushButton, QScrollArea, QSizePolicy, QStyle, QStyleOption, QStyleOptionToolButton, QToolButton,
+    QVBoxLayout, QWidget,
 )
 
 from .theme import TOKENS
+from . import motion
 
 
 BRAND_ASSET = Path(__file__).resolve().parents[1] / "assets" / "meteorcraft-icon.svg"
@@ -260,6 +262,41 @@ class HomeBackdrop(QWidget):
             self.update()
 
 
+class _TileSurface(QFrame):
+    """Blend the previous theme surface beneath the live text and glyphs."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setObjectName("homeTileSurface")
+        self._previous = None
+        self.warmth = 0.0
+
+    def remember_surface(self):
+        ratio = self.devicePixelRatioF()
+        surface = QPixmap(round(self.width() * ratio), round(self.height() * ratio))
+        surface.setDevicePixelRatio(ratio)
+        surface.fill(Qt.transparent)
+        option = QStyleOption()
+        option.initFrom(self)
+        painter = QPainter(surface)
+        self.style().drawPrimitive(QStyle.PE_Widget, option, painter, self)
+        painter.end()
+        self._previous = surface
+
+    def set_warmth(self, value):
+        self.warmth = value
+        if value == float(bool(self.property("active"))):
+            self._previous = None
+        self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self._previous is not None:
+            painter = QPainter(self)
+            painter.setOpacity(1 - self.warmth if self.property("active") else self.warmth)
+            painter.drawPixmap(0, 0, self._previous)
+
+
 class HomeTile(QAbstractButton):
     glyph_size = 18
 
@@ -274,9 +311,10 @@ class HomeTile(QAbstractButton):
         self.setText(title)
         primary = key == "new"
 
-        self._card = frame("homeTileSurface")
+        self._card = _TileSurface(self)
         self._card.setProperty("primary", primary)
-        self._card.setParent(self)
+        self._card.setProperty("active", False)
+        self._card.setProperty("focused", False)
         self._card.setAttribute(Qt.WA_TransparentForMouseEvents)
         self._card.setGeometry(0, 3, width, height - 3)
         card_layout = QVBoxLayout(self._card)
@@ -304,8 +342,11 @@ class HomeTile(QAbstractButton):
         card_layout.addWidget(label(description, "caption"))
 
         self._shadow = QGraphicsDropShadowEffect(self)
-        self._update_shadow()
+        self._lift = motion.SpringValue(self, self._paint_lift, settle_ms=155)
+        self._paint_lift(0.0)
         self.setGraphicsEffect(self._shadow)
+        self.pressed.connect(self._refresh)
+        self.released.connect(self._refresh)
 
     def paintEvent(self, event):
         # The child frame renders the card. QAbstractButton handles interaction.
@@ -328,31 +369,51 @@ class HomeTile(QAbstractButton):
     def _refresh(self):
         focused = self.hasFocus() and bool(self.property("keyboardFocus"))
         active = self.underMouse() or (focused and self._lift_on_focus)
-        self._card.move(0, 0 if active else 3)
-        self._card.setProperty("active", active)
-        self._card.setProperty("focused", focused)
-        self._arrow.setProperty("active", active)
-        self._arrow.setContentsMargins(0, 0, 0 if active else 3, 0)
-        for widget in (self._card, self._arrow):
-            widget.style().unpolish(widget)
-            widget.style().polish(widget)
-            widget.update()
-        self._update_shadow()
+        if self._card.property("focused") != focused:
+            self._card._previous = None
+        elif active != bool(self._card.property("active")) and self.isVisible() and not motion.reduced_motion():
+            self._card.remember_surface()
+        for widget, states in ((self._card, {"active": active, "focused": focused}),
+                               (self._arrow, {"active": active})):
+            if any(widget.property(key) != value for key, value in states.items()):
+                for key, value in states.items():
+                    widget.setProperty(key, value)
+                widget.style().unpolish(widget)
+                widget.style().polish(widget)
+                widget.update()
+        target = float(active)
+        if self.isDown() and active:
+            target -= 1.0 / 3.0
+        if self.isVisible():
+            self._lift.move_to(target)
+        else:
+            self._lift.snap(target)
 
-    def _update_shadow(self):
-        active = self._card.property("active")
-        self._shadow.setBlurRadius(32 if active else 6)
-        self._shadow.setOffset(0, 12 if active else 2)
-        self._shadow.setColor(QColor(TOKENS["tile_shadow_active" if active else "tile_shadow"]))
+    def _paint_lift(self, value):
+        warmth = max(0.0, min(1.0, value))
+        self._card.set_warmth(warmth)
+        self._card.move(0, round(3 - value * 3))
+        self._arrow.setContentsMargins(0, 0, round(3 - warmth * 2), 0)
+        self._shadow.setBlurRadius(6 + 26 * warmth)
+        self._shadow.setOffset(0, 2 + 10 * warmth)
+        color = QColor(TOKENS["tile_shadow"])
+        active_alpha = QColor(TOKENS["tile_shadow_active"]).alpha()
+        color.setAlpha(round(color.alpha() + warmth * (active_alpha - color.alpha())))
+        self._shadow.setColor(color)
+
+    def hideEvent(self, event):
+        self._lift.snap(0.0)
+        super().hideEvent(event)
 
     def changeEvent(self, event):
         super().changeEvent(event)
-        if event.type() in (QEvent.PaletteChange, QEvent.StyleChange) and hasattr(self, "_shadow"):
-            self._update_shadow()
+        if event.type() in (QEvent.PaletteChange, QEvent.StyleChange) and hasattr(self, "_lift"):
+            self._card._previous = None
+            self._paint_lift(self._lift.value)
 
     def event(self, event):
         if event.type() == QEvent.DynamicPropertyChange and event.propertyName() == b"keyboardFocus":
-            if hasattr(self, "_card"):
+            if hasattr(self, "_lift"):
                 self._refresh()
         return super().event(event)
 
@@ -383,6 +444,26 @@ class ProjectTitle(QLabel):
 class NavigationButton(QToolButton):
     """Selection uses the short side marker; an outline denotes keyboard focus only."""
 
+    def __init__(self):
+        super().__init__()
+        self._hover = motion.SpringValue(self, lambda _: self.update(), settle_ms=115)
+        self._press = motion.SpringValue(self, lambda _: self.update(), settle_ms=100)
+        self.pressed.connect(lambda: self._press.snap(1))
+        self.released.connect(lambda: self._press.move_to(0))
+
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        self._hover.move_to(1)
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        self._hover.move_to(0)
+
+    def hideEvent(self, event):
+        self._hover.snap(0)
+        self._press.snap(0)
+        super().hideEvent(event)
+
     def _keyboard_focus(self, value):
         self.setProperty("keyboardFocus", value)
         self.style().unpolish(self)
@@ -408,7 +489,21 @@ class NavigationButton(QToolButton):
             option.icon = QIcon()
             option.text = ""
             painter = QPainter(self)
+            option.state &= ~QStyle.State_MouseOver
             self.style().drawComplexControl(QStyle.CC_ToolButton, option, painter, self)
+            if self._hover.value > 0 and not self.isChecked():
+                option.state |= QStyle.State_MouseOver
+                painter.setOpacity(self._hover.value)
+                self.style().drawComplexControl(QStyle.CC_ToolButton, option, painter, self)
+                painter.setOpacity(1.0)
+            if self._press.value > 0:
+                painter.setRenderHint(QPainter.Antialiasing)
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QColor(TOKENS["button_press"]))
+                painter.setOpacity(self._press.value)
+                radius = TOKENS["radius_control"]
+                painter.drawRoundedRect(self.rect().adjusted(2, 2, -2, -2), radius, radius)
+                painter.setOpacity(1.0)
             size = self.iconSize().width()
             icon_only = self.toolButtonStyle() == Qt.ToolButtonIconOnly
             x = (self.width() - size) // 2 if icon_only else 12
@@ -420,12 +515,64 @@ class NavigationButton(QToolButton):
             painter.end()
         else:
             super().paintEvent(event)
-        if self.isChecked():
+
+
+class SaveStatus(QLabel):
+    def __init__(self):
+        super().__init__()
+        self.setContentsMargins(12, 0, 0, 0)
+        self.setProperty("role", "caption")
+        self._dot = motion.SpringValue(self, lambda _: self.update(), settle_ms=160)
+
+    def set_state(self, dirty, saved_at="", *, confirmed_change=False):
+        self.setText("有未保存修改" if dirty else f"已保存 {saved_at}".strip())
+        role = "dirty" if dirty else "caption"
+        if self.property("role") != role:
+            self.setProperty("role", role)
+            self.style().unpolish(self)
+            self.style().polish(self)
+        if confirmed_change and self.isVisible() and not motion.reduced_motion():
+            self._dot.snap(1.0)
+            self._dot.move_to(0.0)
+        elif dirty or self._dot.target != 0.0:
+            self._dot.snap(float(dirty))
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        radius = 3 * self._dot.value
+        if radius > 0.05:
             painter = QPainter(self)
             painter.setRenderHint(QPainter.Antialiasing)
             painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor(TOKENS["accent"]))
-            painter.drawRoundedRect(3, (self.height() - 18) // 2, 3, 18, 1.5, 1.5)
+            painter.setBrush(QColor(TOKENS["accent_text"]))
+            painter.drawEllipse(QPointF(5, self.height() / 2), radius, radius)
+
+    def hideEvent(self, event):
+        self._dot.snap(self._dot.target)
+        super().hideEvent(event)
+
+
+class ErrorStripe(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("errorStripe")
+        self.setFixedWidth(3)
+        self._warmth = motion.SpringValue(self, lambda _: self.update(), settle_ms=180)
+
+    def announce(self):
+        if self.isVisible() and not motion.reduced_motion():
+            self._warmth.snap(1.0)
+            self._warmth.move_to(0.0)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor(TOKENS["st_err"]))
+        painter.setOpacity(self._warmth.value)
+        painter.fillRect(self.rect(), QColor(TOKENS["accent"]))
+
+    def hideEvent(self, event):
+        self._warmth.snap(0.0)
+        super().hideEvent(event)
 
 
 class InspectorGroup(QFrame):

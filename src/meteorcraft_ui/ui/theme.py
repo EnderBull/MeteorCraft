@@ -448,6 +448,17 @@ QPushButton[role="panoramaMode"]:checked, QPushButton[role="materialPurpose"]:ch
     border-top-color: {segment_active_border_top}; border-bottom-color: {segment_active_border_bottom};
 }}
 QPushButton[role="materialPurpose"]:checked {{ font-weight: 600; }}
+QFrame#motionSegmentSurface {{
+    background: {segment_active_bg}; border: {control_border_width}px solid {segment_active_border};
+    border-top-color: {segment_active_border_top}; border-bottom-color: {segment_active_border_bottom};
+    border-radius: {radius_control}px;
+}}
+QFrame#motionSegmentSurface[themeChoice="true"] {{
+    background: {accent_subtle}; border: 1px solid {accent_outline};
+}}
+QPushButton[motionSliding="true"]:checked {{
+    background: transparent; border-color: transparent;
+}}
 QPushButton[role="panoramaMode"]:disabled {{ color: {text_tertiary}; }}
 QPushButton[role="step"] {{
     background: transparent; padding: 0; border-color: transparent; color: {text_tertiary};
@@ -604,6 +615,7 @@ QPushButton[role="panoramaMode"][keyboardFocus="true"]:focus {{ border: 2px soli
 
 def apply_theme(app, mode="dark"):
     """Apply the selected palette and stylesheet to the QApplication."""
+    from .control_motion import ControlMotionInstaller
     from .focus import KeyboardFocusFilter, KeyboardFocusStyle
 
     mode = "light" if mode == "light" else "dark"
@@ -614,6 +626,8 @@ def apply_theme(app, mode="dark"):
         app.setStyle(KeyboardFocusStyle())
         app._meteorcraft_focus_filter = KeyboardFocusFilter(app)
         app.installEventFilter(app._meteorcraft_focus_filter)
+        app._meteorcraft_motion_filter = ControlMotionInstaller(app)
+        app.installEventFilter(app._meteorcraft_motion_filter)
         families = QFontDatabase().families()
         for family in ("Microsoft YaHei UI", "Segoe UI Variable Text", "Segoe UI"):
             if family in families:
