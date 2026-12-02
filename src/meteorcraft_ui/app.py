@@ -7,6 +7,7 @@ import sys
 
 from PyQt5 import QtCore, QtGui, QtWidgets
 
+from .application.ha import adopted_record
 from .application.session import ProjectError, ProjectSession
 from .application.material_tasks import MaterialPreviewThread, MaterialScanThread
 from .ui.dialogs import NewProjectDialog, UnsavedChangesDialog
@@ -31,7 +32,7 @@ class ProjectController(QtCore.QObject):
         super().__init__(window)
         self.session = session
         self.window = window
-        self.busy = False
+        self._busy = False
         self._import_thread = None
         self._preview_thread = None
         self._preview_request = None
@@ -45,6 +46,7 @@ class ProjectController(QtCore.QObject):
         window.relink_material_requested.connect(self.relink_material_selection)
         window.home_requested.connect(self.return_home)
         window.page_requested.connect(self.page_changed)
+        window._ha.state_changed.connect(self._save_ha_state)
         window.import_materials_requested.connect(self.choose_materials)
         window.import_material_files_requested.connect(self.import_materials)
         window.cancel_import_requested.connect(self.cancel_import)
@@ -81,6 +83,20 @@ class ProjectController(QtCore.QObject):
         window.close_requested.connect(self.request_close, QtCore.Qt.QueuedConnection)
         window.show_home()
 
+    @property
+    def busy(self) -> bool:
+        return self._busy or self.window._ha.busy
+
+    @busy.setter
+    def busy(self, value: bool):
+        self._busy = value
+        self.window._ha.setEnabled(not value)
+
+    def _save_ha_state(self, state):
+        if self.session.path:
+            self.session.set_ha_state(state)
+            self.window.set_save_state(self.session.dirty)
+
     def _refresh(self) -> None:
         if self.session.path is None:
             self.window.show_home()
@@ -99,6 +115,14 @@ class ProjectController(QtCore.QObject):
             self.meteors.reset()
             self.exports.reset()
         self.window.set_materials(project)
+        metadata = project.get("meteorcraft_ui") or {}
+        stitch = adopted_record(project)
+        if stitch:
+            stitch["_project_path"] = str(self.session.path)
+            from meteor_align.target_sky import matches
+            if matches(project):
+                stitch["_sky_mask"] = metadata["target_sky_mask"]
+        self.window._ha.set_context(self.session.path, metadata.get("ha") or {}, stitch, files_dir=self.session.files_dir)
         self.stitching.refresh(project)
         self.meteors.refresh(project)
         self.exports.refresh()

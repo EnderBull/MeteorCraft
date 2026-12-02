@@ -11,6 +11,7 @@ from tempfile import NamedTemporaryFile
 from zipfile import BadZipFile, ZIP_STORED, ZipFile
 
 from .. import __version__
+from .ha import remap_bindings as remap_ha_bindings
 from .package_checkpoint import CheckpointKeys
 
 
@@ -86,6 +87,12 @@ def _plain(path):
     return path
 
 
+def _map_document(document, path_value):
+    rebound = _map(document, path_value)
+    remap_ha_bindings(document, rebound, path_value)
+    return rebound
+
+
 def _identity(info):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
@@ -147,7 +154,7 @@ class _WorkspaceAssets:
             for record in _plain(history).glob("*.json"):
                 if _HISTORY.fullmatch(record.name):
                     self.gather(record)
-        archive.writestr("project.json", _json_bytes(_map(document, self.portable)))
+        archive.writestr("project.json", _json_bytes(_map_document(document, self.portable)))
         visited = set()
         archive_paths = {}
         while pending := self.members.keys() - visited:
@@ -180,7 +187,7 @@ class _WorkspaceAssets:
                                 folder = self.root / "outputs" / job
                                 if folder.exists():
                                     self.gather(folder)
-                        rebound = _map(data, self.portable)
+                        rebound = _map_document(data, self.portable)
                         rebound = self.checkpoints.remap(path, data, rebound, lambda binding: _map(binding, self.portable))
                         if rebound != data:
                             raw = _json_bytes(rebound)
@@ -311,7 +318,7 @@ def read_package(path, files_dir):
             except (UnicodeError, ValueError):
                 pass
             else:
-                rebound = _map(data, local)
+                rebound = _map_document(data, local)
                 rebound = checkpoints.remap(target, data, rebound, lambda binding: _map(binding, local))
                 if rebound != data:
                     target.write_bytes(_json_bytes(rebound))
@@ -320,4 +327,4 @@ def read_package(path, files_dir):
 
         for asset in sorted(json_assets):
             rewrite_json(asset)
-        return _map(document, local)
+        return _map_document(document, local)

@@ -74,7 +74,7 @@ class TasksUiTests(unittest.TestCase):
     def test_auxiliary_navigation_preserves_main_page_on_refresh(self):
         requested = QSignalSpy(self.window.tasks_requested)
         pages = QSignalSpy(self.window.page_requested)
-        self.assertEqual(len(self.window._nav_buttons), 5)
+        self.assertIn("ha", self.window._nav_buttons)
         self.window.show_tasks()
         self.assertTrue(self.window.tasks_visible)
         self.assertEqual(self.window.current_page, "materials")

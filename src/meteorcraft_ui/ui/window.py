@@ -11,6 +11,7 @@ from PyQt5.QtWidgets import (
 from .. import diagnostics
 from .export import ExportPage
 from .frameless import NativeFrame, WindowControls
+from .ha import HaPage
 from .theme import TOKENS
 from .materials import MaterialsPage
 from .meteors import MeteorPage
@@ -25,7 +26,7 @@ from .widgets import (
 
 PAGES = {
     "materials": "素材", "panorama": "全景底图", "meteors": "流星处理",
-    "export": "检查与导出", "settings": "设置与帮助",
+    "ha": "Hα 对齐与叠加", "export": "检查与导出", "settings": "设置与帮助",
 }
 
 
@@ -217,6 +218,7 @@ class MainWindow(QMainWindow):
         self._materials.set_active(False)
         if self._project_path:
             self._project_path = ""
+            self._ha.set_context(None, {}, None)
             self.reset_materials()
         self._banner.hide()
         self._screens.setCurrentWidget(self._home)
@@ -526,6 +528,8 @@ class MainWindow(QMainWindow):
         self._meteors.expand_requested.connect(self._update_responsive_layout)
         self._meteors.cancel_requested.connect(self.cancel_processing_requested.emit)
         self._stage_pages.addWidget(self._meteors)
+        self._ha = HaPage()
+        self._stage_pages.addWidget(self._ha)
         self._stage_pages.addWidget(self._export)
         self._tasks = TasksPage()
         self._tasks.back_requested.connect(lambda: self._navigate("settings"))
@@ -662,6 +666,10 @@ class MainWindow(QMainWindow):
 
     def _navigate(self, key):
         if self._tasks_open or key != self._current_page:
+            if self._ha.busy and self._current_page == "ha":
+                self._nav_buttons["ha"].setChecked(True)
+                self.show_error("Hα 任务正在运行，请等待完成或取消任务后切换页面。")
+                return
             if self._meteors.block_manual_draft():
                 self._nav_buttons[self._current_page].setChecked(True)
                 return
@@ -688,6 +696,10 @@ class MainWindow(QMainWindow):
             return
 
         self._materials.set_active(False)
+        if key == "ha":
+            self._stage_pages.setCurrentWidget(self._ha)
+            self._update_responsive_layout()
+            return
         if key == "panorama":
             self._stage_pages.setCurrentWidget(self._panorama.stage)
             self._inspector_pages.setCurrentWidget(self._panorama.context)

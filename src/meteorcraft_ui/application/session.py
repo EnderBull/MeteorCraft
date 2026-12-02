@@ -15,6 +15,7 @@ from uuid import uuid4
 from ..backend.materials import Cancelled, Progress
 from ..backend.preparation import MODES, ROLES, inputs_current, mapping, panorama_mode
 from ..backend.project import ProjectBackend
+from .ha import input_paths as ha_input_paths
 from .export import DEFAULT_SETTINGS, EXPORT_KINDS, EXPORT_VIEWS, PROJECTIONS, input_snapshot, output_items, update_settings
 from .material_actions import replace_material_path
 from .manual import EditGuard, SIGNATURE_FIELD as MANUAL_SIGNATURE, check_selection_signature, stitched_candidates, validate_polygon
@@ -34,7 +35,7 @@ from .project_package import package_path, read_package, require_package_path, s
 from .recovery import RecoveryStore, SnapshotFence, project_signature, resolve_input_paths
 
 _METADATA = "meteorcraft_ui"
-_PAGES = ("materials", "panorama", "meteors", "export", "settings")
+_PAGES = ("materials", "panorama", "meteors", "ha", "export", "settings")
 _DEFAULT_PAGE = "materials"
 _MATERIAL_PURPOSES = ("base", "meteor")
 _INVALID_NAME_CHARACTERS = '<>:"/\\|?*'
@@ -82,6 +83,7 @@ def _save_as_input_signatures(project: dict, directory: Path) -> dict:
     models.extend(row.get("astrometry") for row in project["sources"])
     models.extend(mapping(frame).get("astrometry") for frame in frames)
     values = [project.get("reference"), *(mapping(model).get("origin") for model in models)]
+    values.extend(ha_input_paths(mapping(project.get(_METADATA)).get("ha")))
     for row in project["sources"]:
         values.extend((row.get("path"), row.get("original_path")))
     paths = {directory / value for value in values if isinstance(value, str) and value}
@@ -482,6 +484,17 @@ class ProjectSession:
             self._replace_material_sources(
                 active, original_sources, loaded_sources, changed_purposes(source, updated, self._backend),
             )
+
+    def set_ha_state(self, state: dict) -> None:
+        with self._mutex:
+            active = self._active
+            if active is None:
+                raise ProjectError("请先打开或新建项目。")
+            if mapping(active.loaded.get(_METADATA)).get("ha") == state:
+                return
+            for document in (active.original, active.loaded):
+                document[_METADATA] = {**mapping(document.get(_METADATA)), "ha": copy.deepcopy(state)}
+            active.changed()
 
     def store_camera_solution(self, record: dict) -> None:
         with self._mutex:
