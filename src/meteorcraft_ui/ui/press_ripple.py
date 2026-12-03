@@ -26,9 +26,9 @@ class _PressRipple(QWidget):
         self.keyboard_armed = False
         self.static = False
         self.origin = QPointF()
-        self.grow = self._animation(340, QEasingCurve.OutCubic)
-        self.fade = self._animation(230, QEasingCurve.InQuad)
-        self.grow.finished.connect(self._growth_finished)
+        self.brighten = self._animation(110, QEasingCurve.OutCubic)
+        self.fade = self._animation(165, QEasingCurve.InOutSine)
+        self.brighten.finished.connect(self._press_settled)
         self.fade.finished.connect(self.hide)
         button.pressed.connect(self._key_press)
         button.released.connect(self.release)
@@ -50,7 +50,7 @@ class _PressRipple(QWidget):
 
     def start(self, point):
         self.keyboard_armed = False
-        self.grow.stop()
+        self.brighten.stop()
         self.fade.stop()
         self.fade.setCurrentTime(0)
         self.static = reduced_motion()
@@ -60,7 +60,7 @@ class _PressRipple(QWidget):
         self.show()
         self.raise_()
         if not self.static:
-            self.grow.start()
+            self.brighten.start()
         self.update()
 
     def release(self):
@@ -72,7 +72,7 @@ class _PressRipple(QWidget):
         elif self.fade.state() != self.fade.Running:
             self.fade.start()
 
-    def _growth_finished(self):
+    def _press_settled(self):
         # A popup can take the grab before the initiating button sees a release.
         if not self.button.isDown() or QApplication.activePopupWidget() is not None:
             self.release()
@@ -90,7 +90,7 @@ class _PressRipple(QWidget):
         return False
 
     def hideEvent(self, event):
-        self.grow.stop()
+        self.brighten.stop()
         self.fade.stop()
         super().hideEvent(event)
 
@@ -103,20 +103,18 @@ class _PressRipple(QWidget):
         painter.setRenderHint(QPainter.Antialiasing)
         path = QPainterPath()
         path.addRoundedRect(bounds, self.corner, self.corner)
-        if self.static:
-            painter.fillPath(path, QColor(245, 195, 109, 65))
-            return
         painter.setClipPath(path)
-        painter.setOpacity(1. - self.fade.currentValue())
+        if not self.static:
+            painter.setOpacity((.4 + .6 * self.brighten.currentValue()) * (1. - self.fade.currentValue()))
         dx = max(self.origin.x(), self.width() - self.origin.x())
         dy = max(self.origin.y(), self.height() - self.origin.y())
-        radius = 3. + hypot(dx, dy) * self.grow.currentValue()
-        glow = QRadialGradient(self.origin, radius)
-        glow.setColorAt(0, QColor(255, 248, 225, 105 if light else 58))
-        glow.setColorAt(.69, QColor(255, 233, 183, 72 if light else 44))
-        glow.setColorAt(.84, QColor(255, 255, 252, 224) if light else QColor(255, 253, 246, 145))
-        glow.setColorAt(.93, QColor(215, 157, 58, 95) if light else QColor(255, 233, 181, 72))
-        glow.setColorAt(1, QColor(255, 228, 177, 0))
+        # Keep the footprint stationary. The gentle falloff ends beyond the
+        # farthest corner so no circular front travels across text or icons.
+        glow = QRadialGradient(self.origin, 1.15 * hypot(dx, dy))
+        peak = 46 if light else 27
+        for distance in (0., .25, .5, .75, 1.):
+            weight = 1 - distance * distance * (3 - 2 * distance)
+            glow.setColorAt(distance, QColor(255, 251, 243, round(peak * weight)))
         painter.fillRect(bounds, glow)
 
 

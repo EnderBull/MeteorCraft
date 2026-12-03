@@ -1,4 +1,4 @@
-"""Exercise the ripple through actual button input and sample its painted wave."""
+"""Exercise the press highlight through actual input and sample its soft falloff."""
 import os
 import unittest
 
@@ -30,7 +30,7 @@ class PressRippleTests(unittest.TestCase):
         self.layout = QVBoxLayout(self.host)
         self.addCleanup(self.host.close)
 
-    def test_off_center_wave_restarts_and_releases_in_both_themes(self):
+    def test_soft_highlight_falls_off_from_each_click_in_both_themes(self):
         button = QPushButton("Test")
         button.setFixedSize(200, 40)
         self.layout.addWidget(button)
@@ -42,14 +42,19 @@ class PressRippleTests(unittest.TestCase):
                 pos = QPoint(19, 24)
                 QTest.mousePress(button, Qt.LeftButton, pos=pos)
                 wave = button._press_ripple
-                wave.grow.pause()
-                wave.grow.setCurrentTime(45)
+                wave.brighten.pause()
+                wave.brighten.setCurrentTime(45)
                 self.assertEqual(wave.origin.toPoint(), pos)
                 early = wave.grab().toImage()
                 self.assertGreater(early.pixelColor(pos).alpha(), 0)
-                self.assertEqual(early.pixelColor(145, 24).alpha(), 0)
-                wave.grow.setCurrentTime(245)
-                self.assertGreater(wave.grab().toImage().pixelColor(145, 24).alpha(), 0)
+                self.assertGreater(early.pixelColor(145, 24).alpha(), 0)
+                wave.brighten.setCurrentTime(wave.brighten.duration())
+                full = wave.grab().toImage()
+                profile = [full.pixelColor(x, 24).alpha() for x in range(pos.x(), 195)]
+                self.assertLessEqual(profile[0], 46)
+                self.assertGreaterEqual(profile[0], early.pixelColor(pos).alpha())
+                self.assertEqual(profile, sorted(profile, reverse=True))
+                self.assertLess(profile[-1], profile[0] / 4)
                 QTest.mouseRelease(button, Qt.LeftButton, pos=pos)
                 right = QPoint(174, 11)
                 QTest.mousePress(button, Qt.LeftButton, pos=right)
@@ -88,7 +93,7 @@ class PressRippleTests(unittest.TestCase):
         wave = navigation._press_ripple
         self.assertEqual(wave.origin.toPoint(), navigation.rect().center())
         self.assertTrue(wave.static)
-        self.assertEqual(wave.grow.state(), wave.grow.Stopped)
+        self.assertEqual(wave.brighten.state(), wave.brighten.Stopped)
         QTest.keyRelease(navigation, Qt.Key_Space)
         self.assertTrue(wave.isHidden())
         QTest.mouseClick(navigation, Qt.RightButton)
