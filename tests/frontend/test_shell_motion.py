@@ -18,6 +18,63 @@ from meteorcraft_ui.ui.window import MainWindow
 
 
 class ShellMotionTests(unittest.TestCase):
+    def test_opening_lands_on_resized_home_and_reveals_real_content(self):
+        prepare_qt()
+        app = QApplication.instance() or QApplication([])
+        previous = app.property("meteorcraftReducedMotion")
+        self.addCleanup(app.setProperty, "meteorcraftReducedMotion", previous)
+        apply_theme(app)
+        for reduced in (False, True):
+            with self.subTest(reduced=reduced), patch.object(HomeBrand, "_seen", False):
+                app.setProperty("meteorcraftReducedMotion", reduced)
+                window = MainWindow()
+                window.allow_close = True
+                try:
+                    window.resize(1280, 826)
+                    window.show()
+                    home = window._home
+                    brand = home.findChild(HomeBrand)
+                    if reduced:
+                        self.assertIsNone(brand._opening)
+                        self.assertFalse(brand._entrances)
+                        continue
+                    brand._animation.pause()
+                    opening = brand._opening
+                    self.assertGreater(opening.width(), home.height() // 2)
+                    self.assertLess((opening.geometry().center() - home.rect().center()).manhattanLength(), 3)
+                    brand._animation.setCurrentTime(645)
+                    self.assertEqual(opening.assembly, 1)
+                    self.assertTrue(all(effect.amount == 0 for _, effect, _ in brand._entrances))
+                    window.resize(1060, 720)
+                    brand._animation.setCurrentTime(1190)
+                    self.assertEqual(opening.geometry(), brand.geometry())
+
+                    # Check the painted title, not just its timeline. Qt can
+                    # bypass a painter's opacity on an optimized widget path.
+                    title = brand._content[0][0]
+                    def title_ink(time):
+                        brand._animation.setCurrentTime(time)
+                        image = home.grab(title.geometry().adjusted(0, 0, 0, 12)).toImage()
+                        rows = [max(image.pixelColor(x, y).red() for x in range(image.width()))
+                                for y in range(image.height())]
+                        peak = max(rows)
+                        return peak, next(y for y, value in enumerate(rows) if value > peak * .8)
+                    pale, lower = title_ink(1100)
+                    bright, upper = title_ink(brand._duration - 1)
+                    self.assertLess(pale, bright - 35)
+                    self.assertGreater(lower, upper)
+                    brand._animation.resume()
+                    QTest.qWait(60)
+                    self.assertIsNone(brand._opening)
+                    self.assertIsNone(title.graphicsEffect())
+                    window.show_project("测试", "opening-test.mcproj", False)
+                    window.show_home()
+                    self.assertIsNone(brand._opening)
+                finally:
+                    window.close()
+                    window.deleteLater()
+                    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+
     def test_first_home_interruptible_navigation_and_static_mode(self):
         prepare_qt()
         app = QApplication.instance() or QApplication([])
@@ -38,6 +95,7 @@ class ShellMotionTests(unittest.TestCase):
                 QTest.mouseMove(card, card.rect().center())
                 QTest.mousePress(card, Qt.LeftButton)
                 self.assertTrue(card.isDown())
+                self.assertIsNone(brand._opening)
                 QTest.mouseRelease(card, Qt.LeftButton)
                 self.assertEqual(card.geometry(), hit_area)
                 window.show_project("测试", "shell-test.mcproj", True)

@@ -8,13 +8,14 @@ from PyQt5.QtCore import QByteArray, QEvent, QPointF, QRect, Qt
 from PyQt5.QtGui import QColor, QIcon, QImage, QPainter, QPixmap
 from PyQt5.QtSvg import QSvgRenderer
 from PyQt5.QtWidgets import (
-    QAbstractButton, QApplication, QFrame, QGraphicsDropShadowEffect, QHBoxLayout,
+    QAbstractButton, QApplication, QFrame, QHBoxLayout,
     QLabel, QPushButton, QScrollArea, QSizePolicy, QStyle, QStyleOption, QStyleOptionToolButton, QToolButton,
     QVBoxLayout, QWidget,
 )
 
 from .theme import TOKENS
 from . import motion
+from .home_motion import HomeCardShadow
 
 
 BRAND_ASSET = Path(__file__).resolve().parents[1] / "assets" / "meteorcraft-icon.svg"
@@ -341,7 +342,7 @@ class HomeTile(QAbstractButton):
         card_layout.addWidget(label(title, "tileTitle"))
         card_layout.addWidget(label(description, "caption"))
 
-        self._shadow = QGraphicsDropShadowEffect(self)
+        self._shadow = HomeCardShadow(self)
         self._lift = motion.SpringValue(self, self._paint_lift, settle_ms=155)
         self._paint_lift(0.0)
         self.setGraphicsEffect(self._shadow)

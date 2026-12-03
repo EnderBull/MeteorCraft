@@ -461,7 +461,8 @@ class MainWindow(QMainWindow):
         title.setFont(title_font)
         layout.addWidget(title, 0, Qt.AlignHCenter)
         layout.addSpacing(6)
-        layout.addWidget(label("星空全景拼接与流星合成", "muted"), 0, Qt.AlignHCenter)
+        subtitle = label("星空全景拼接与流星合成", "muted")
+        layout.addWidget(subtitle, 0, Qt.AlignHCenter)
         layout.addSpacing(31)
 
         actions = QHBoxLayout()
@@ -477,7 +478,9 @@ class MainWindow(QMainWindow):
         layout.addLayout(actions)
 
         layout.addSpacing(24)
-        layout.addWidget(label("支持 8／16 位 RGB TIFF · 原片只读", "homeFoot"), 0, Qt.AlignHCenter)
+        foot = label("支持 8／16 位 RGB TIFF · 原片只读", "homeFoot")
+        layout.addWidget(foot, 0, Qt.AlignHCenter)
+        icon.bind_content(title, subtitle, new, open_project, foot)
         layout.addStretch(1)
         self._home_bar = QWidget(home)
         self._home_bar.setGeometry(0, 0, home.width(), TOKENS["header_height"])
