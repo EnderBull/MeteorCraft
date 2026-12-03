@@ -14,7 +14,6 @@ from .frameless import NativeFrame, WindowControls
 from .ha import HaPage
 from .home_motion import HomeBrand
 from .navigation_motion import ChromeTransition, NavigationMarker
-from . import motion
 from .theme import TOKENS
 from .materials import MaterialsPage
 from .meteors import MeteorPage
@@ -210,7 +209,6 @@ class MainWindow(QMainWindow):
             self._stage_pages.setCurrentWidget(self._tasks)
             self._update_responsive_layout()
             self._nav_marker.select("settings", animate=True)
-            motion.reveal(self._tasks.back_button)
             self._tasks.back_button.setFocus(Qt.OtherFocusReason)
         self.tasks_requested.emit()
 
@@ -250,7 +248,6 @@ class MainWindow(QMainWindow):
 
     def show_project(self, name: str, path: str, dirty: bool,
                      page: str = "materials", source_count: int = 0):
-        entering = self._screens.currentWidget() is self._home
         if path != self._project_path:
             self._project_path = path
             self._tasks_open = False
@@ -270,8 +267,6 @@ class MainWindow(QMainWindow):
             self._shortcuts[key].setEnabled(True)
         if not self._tasks_open:
             self._select_page(page if page in PAGES else "materials")
-            if entering:
-                self._reveal_page_tools()
 
     def reset_materials(self):
         self._materials.reset()
@@ -781,27 +776,11 @@ class MainWindow(QMainWindow):
         else:
             self._update_responsive_layout()
         self._nav_marker.select(key, animate=animate and changing_page)
-        if animate and changing_page:
-            self._reveal_page_tools()
         nav = self._nav_buttons[key]
         if changing_page and (not nav.hasFocus() or key == "ha" and not nav.property("keyboardFocus")):
             stages[key].setFocus(Qt.OtherFocusReason)
         if entering_settings:
             self.settings_requested.emit()
-
-    def _reveal_page_tools(self):
-        tools = {
-            "materials": self._materials.tools_bar if self._materials.tools_bar.isVisible()
-                         else self._materials.empty_import_button,
-            "panorama": self._panorama.toolbar,
-            "ha": self._ha.toolbar,
-            "meteors": self._meteors.toolbar.parentWidget(),
-            "export": self._export.view_segment,
-            "settings": self._settings.tabs,
-        }
-        tool = tools[self._current_page]
-        if tool.isVisible():
-            motion.reveal(tool)
 
     def _canvas_expansion_changed(self, expanded):
         current = {"ha": self._ha, "meteors": self._meteors, "export": self._export}.get(self._current_page)

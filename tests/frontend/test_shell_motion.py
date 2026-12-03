@@ -106,6 +106,15 @@ class ShellMotionTests(unittest.TestCase):
                 QTest.qWait(32)
                 self.assertGreater(marker.y(), start)
                 self.assertGreater(marker.position.velocity, 0)
+                window._nav_buttons["ha"].click()
+                toolbar = window._ha.toolbar
+                self.assertTrue(toolbar.isVisible())
+                edge = toolbar.rect()
+                edge.setWidth(8)
+                on_entry = toolbar.grab(edge).toImage()
+                QTest.qWait(240)
+                self.assertEqual(on_entry, toolbar.grab(edge).toImage(),
+                                 "The Hα toolbar edge must stay steady while the sidebar marker moves")
                 window._nav_buttons["materials"].click()
                 self.assertEqual(window.current_page, "materials")
                 self.assertEqual(marker.position.target, start)
