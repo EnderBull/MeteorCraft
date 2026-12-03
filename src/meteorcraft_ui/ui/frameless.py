@@ -9,6 +9,7 @@ from PyQt5.QtGui import QColor, QFont, QFontDatabase, QPainter
 from PyQt5.QtWidgets import QApplication, QAbstractButton, QHBoxLayout, QWidget
 
 from .motion import HOVER_SETTLE_MS, SpringValue
+from .press_ripple import ripple_for
 from .theme import TOKENS
 
 
@@ -16,6 +17,7 @@ class CaptionButton(QAbstractButton):
     def __init__(self, action, window):
         super().__init__()
         self.action = action
+        self.setProperty("rippleRadius", 0)
         self.owner = window
         self.native_hover = False
         self.pointer_hover = False
@@ -261,6 +263,7 @@ class NativeFrame:
             elif code in (0xA1, 0xA3) and button:
                 self.pressed = button
                 button.setDown(True)
+                ripple_for(button).start(button.mapFrom(self.window, self.local_point(msg.lParam)))
                 self.user.SetCapture(self.hwnd)
                 return True, 0
         elif code == 0x2A2:
@@ -275,6 +278,7 @@ class NativeFrame:
                 return True, 0
             self.pressed = None
             button.setDown(False)
+            ripple_for(button).release()
             self.hover(None)
             if code != 0x215:
                 self.user.ReleaseCapture()

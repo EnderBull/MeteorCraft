@@ -3,10 +3,11 @@ from PyQt5 import sip
 from PyQt5.QtCore import QEasingCurve, QEvent, QObject, QSize, Qt, QVariantAnimation
 from PyQt5.QtGui import QImage, QPainter
 from PyQt5.QtWidgets import (
-    QDialogButtonBox, QFrame, QPushButton, QStyle, QStyleOptionButton, QStyleOptionToolButton, QToolButton,
+    QAbstractButton, QDialogButtonBox, QFrame, QPushButton, QStyle, QStyleOptionButton, QStyleOptionToolButton, QToolButton,
 )
 
 from .motion import SpringValue, reduced_motion
+from .press_ripple import ACTIVATION_KEYS, ripple_for
 
 
 def _repolish(button):
@@ -217,9 +218,19 @@ class ControlMotionInstaller(QObject):
     """Enroll application buttons as they appear, including late-created dialogs."""
 
     def eventFilter(self, widget, event):
-        if (event.type() == QEvent.Show and isinstance(widget, (QPushButton, QToolButton))
-                and widget.property("role") != "nav"
-                and not hasattr(widget, "_motion_surface")
-                and (sip.ispycreated(widget) or isinstance(widget.parentWidget(), QDialogButtonBox))):
+        kind = event.type()
+        if kind not in (QEvent.Show, QEvent.MouseButtonPress, QEvent.MouseButtonDblClick, QEvent.KeyPress):
+            return False
+        if (not isinstance(widget, QAbstractButton)
+                or not (sip.ispycreated(widget) or isinstance(widget.parentWidget(), QDialogButtonBox))):
+            return False
+        if (kind == QEvent.Show and isinstance(widget, (QPushButton, QToolButton))
+                and widget.property("role") != "nav" and not hasattr(widget, "_motion_surface")):
             widget._motion_surface = _ButtonSurface(widget)
+        elif widget.isVisible() and widget.isEnabled():
+            if kind in (QEvent.MouseButtonPress, QEvent.MouseButtonDblClick):
+                if event.button() == Qt.LeftButton and widget.hitButton(event.pos()):
+                    ripple_for(widget).start(event.pos())
+            elif kind == QEvent.KeyPress and not event.isAutoRepeat() and event.key() in ACTIVATION_KEYS:
+                ripple_for(widget).keyboard_armed = True
         return False
