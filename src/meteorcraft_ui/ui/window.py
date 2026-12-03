@@ -685,10 +685,16 @@ class MainWindow(QMainWindow):
         self._drawer_button.setCheckable(True)
         self._drawer_button.clicked.connect(lambda visible: self._toggle_drawer(visible, animate=True))
         row.addWidget(self._drawer_button)
-        self.undo_button = QPushButton("撤销")
-        self.redo_button = QPushButton("重做")
-        for button, key in ((self.undo_button, "Ctrl+Z"), (self.redo_button, "Ctrl+Y")):
-            button.setToolTip(f"{button.text()}（{key}）")
+        self.undo_button = QPushButton()
+        self.redo_button = QPushButton()
+        for button, glyph, name, key in ((self.undo_button, "undo", "撤销", "Ctrl+Z"),
+                                         (self.redo_button, "redo", "重做", "Ctrl+Y")):
+            bind_glyph(button, glyph, 18, disabled_token="text_tertiary")
+            button.setIconSize(QSize(18, 18))
+            button.setFixedWidth(TOKENS["control_md"])
+            button.setAccessibleName(name)
+            button.setToolTip(f"{name}（{key}）")
+            button.setProperty("historyIcon", True)
             button.setProperty("headerSecondary", True)
             button.clicked.connect(lambda checked=False, redo=button is self.redo_button: self.history_requested.emit(redo))
             row.addWidget(button)

@@ -21,6 +21,8 @@ from .home_motion import HomeCardShadow
 BRAND_ASSET = Path(__file__).resolve().parents[1] / "assets" / "meteorcraft-icon.svg"
 
 GLYPHS = {
+    "undo": '<path d="m9 5-5 5 5 5M4 10h9a7 7 0 0 1 7 7v2" stroke-linecap="round" stroke-linejoin="round"/>',
+    "redo": '<path d="m15 5 5 5-5 5m5-5h-9a7 7 0 0 0-7 7v2" stroke-linecap="round" stroke-linejoin="round"/>',
     "home": '<path d="m3 10 9-7 9 7M5 9v11h5v-6h4v6h5V9" stroke-linecap="round" stroke-linejoin="round"/>',
     "new": '<path d="M12 5v14M5 12h14" stroke-linecap="round"/>',
     "open": '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
@@ -180,8 +182,8 @@ def glyph_pixmap(key, size, token="text_secondary", stroke_width=1.5):
     return pixmap
 
 
-def bind_glyph(widget, key, size, token="text_secondary", stroke_width=1.5):
-    widget._meteorcraft_glyph = (key, size, token, stroke_width)
+def bind_glyph(widget, key, size, token="text_secondary", stroke_width=1.5, *, disabled_token=None):
+    widget._meteorcraft_glyph = (key, size, token, stroke_width, disabled_token)
     _refresh_glyph(widget)
 
 
@@ -189,11 +191,15 @@ def _refresh_glyph(widget):
     glyph = getattr(widget, "_meteorcraft_glyph", None)
     if glyph is None:
         return
-    pixmap = glyph_pixmap(*glyph)
+    key, size, token, stroke_width, disabled_token = glyph
+    pixmap = glyph_pixmap(key, size, token, stroke_width)
     if isinstance(widget, QLabel):
         widget.setPixmap(pixmap)
     else:
-        widget.setIcon(QIcon(pixmap))
+        icon = QIcon(pixmap)
+        if disabled_token:
+            icon.addPixmap(glyph_pixmap(key, size, disabled_token, stroke_width), QIcon.Disabled)
+        widget.setIcon(icon)
 
 
 def refresh_glyphs(root):

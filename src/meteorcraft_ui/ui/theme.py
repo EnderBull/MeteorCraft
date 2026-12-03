@@ -269,6 +269,7 @@ QPushButton#importClose:hover {{ background: {surface_2}; }}
 QLabel#materialStepNumber {{ background: {surface_2}; border-radius: 11px; color: {text_secondary}; font-family: Consolas; }}
 QPushButton[role="headerAction"] {{ padding: 0 14px; }}
 QPushButton[role="headerAction"][compact="true"] {{ padding: 0 6px; }}
+QPushButton[role="headerAction"][historyIcon="true"] {{ padding: 0; }}
 QFrame#errorToast {{ background: {surface_1}; border-radius: 10px; }}
 QWidget#errorStripe {{ background: {st_err}; }}
 QPushButton#emptyImportButton {{
