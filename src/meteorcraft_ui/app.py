@@ -11,6 +11,7 @@ from .application.ha import adopted_record, shared_state
 from .application.session import ProjectError, ProjectSession
 from .application.material_tasks import MaterialPreviewThread, MaterialScanThread
 from .ui.dialogs import NewProjectDialog, UnsavedChangesDialog
+from .ui.item_hover import HoverMenu
 from .ui.motion import highlight
 from .ui.theme import apply_theme
 from .ui.appearance import saved_theme
@@ -518,7 +519,7 @@ class ProjectController(QtCore.QObject):
             return
         if not page.table.selectionModel().isSelected(index):
             page.table.setCurrentIndex(index)
-        menu = QtWidgets.QMenu(page)
+        menu = HoverMenu(page)
         menu.addAction(page.remove_materials_action)
         material = page.model.rows[index.row()]
         if len(page.selected_material_ids()) == 1 and not Path(material.path).is_file():
@@ -526,7 +527,7 @@ class ProjectController(QtCore.QObject):
         menu.exec_(page.table.viewport().mapToGlobal(point))
 
     def _import_report_menu(self, widget, point):
-        menu = QtWidgets.QMenu(widget)
+        menu = HoverMenu(widget)
         menu.addAction("查看上次导入报告…", self.show_last_import_report)
         menu.exec_(widget.mapToGlobal(point))
 

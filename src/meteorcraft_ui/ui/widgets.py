@@ -447,7 +447,7 @@ class NavigationButton(QToolButton):
 
     def __init__(self):
         super().__init__()
-        self._hover = motion.SpringValue(self, lambda _: self.update(), settle_ms=115)
+        self._hover = motion.SpringValue(self, lambda _: self.update(), settle_ms=250)
         self._press = motion.SpringValue(self, lambda _: self.update(), settle_ms=100)
         self.pressed.connect(lambda: self._press.snap(1))
         self.released.connect(lambda: self._press.move_to(0))
@@ -510,7 +510,10 @@ class NavigationButton(QToolButton):
             x = (self.width() - size) // 2 if icon_only else 12
             self.icon().paint(painter, QRect(x, (self.height() - size) // 2, size, size))
             if not icon_only:
-                painter.setPen(QColor(TOKENS["text_primary" if self.isChecked() or self.underMouse() else "text_secondary"]))
+                secondary, primary = QColor(TOKENS["text_secondary"]), QColor(TOKENS["text_primary"])
+                amount = 1 if self.isChecked() else self._hover.value
+                channels = zip(secondary.getRgb()[:3], primary.getRgb()[:3])
+                painter.setPen(QColor(*(round(a + (b - a) * amount) for a, b in channels)))
                 painter.drawText(self.rect().adjusted(12 + size + 10, 0, -12, 0),
                                  Qt.AlignVCenter | Qt.AlignLeft, self.text())
             painter.end()

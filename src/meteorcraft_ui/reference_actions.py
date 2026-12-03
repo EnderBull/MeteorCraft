@@ -7,6 +7,7 @@ from PyQt5 import QtCore, QtGui, QtWidgets
 from .application import calibration_actions as calibration, reference_actions as actions
 from .backend.preparation import mapping
 from .calibration_actions import CalibrationThread
+from .ui.item_hover import HoverMenu
 from .ui.panorama import PanoramaCanvas
 
 
@@ -27,7 +28,7 @@ class ReferenceActions(QtCore.QObject):
         self.button = page.reference_button
         self.button.setIconSize(QtCore.QSize(48, 28))
         self._preview_signature = None
-        self.menu = QtWidgets.QMenu(self.button)
+        self.menu = HoverMenu(self.button)
         self.button.setMenu(self.menu)
         panorama = self.window._panorama
         panorama.adopt_button.clicked.connect(lambda: self._advance(panorama.has_ha))

@@ -10,6 +10,8 @@ from PyQt5.QtWidgets import QApplication, QGraphicsDropShadowEffect, QWidget
 
 from .theme import TOKENS
 
+HOVER_SETTLE_MS = 210
+
 _preference_expires = 0.0
 _system_reduced = False
 

@@ -7,12 +7,13 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt5.QtCore import QEvent, Qt
 from PyQt5.QtTest import QTest
-from PyQt5.QtWidgets import QApplication, QDialogButtonBox, QHBoxLayout, QPushButton, QWidget
+from PyQt5.QtWidgets import QApplication, QButtonGroup, QDialogButtonBox, QHBoxLayout, QPushButton, QWidget
 
 from meteorcraft_ui.qt_runtime import prepare_qt
 from meteorcraft_ui.ui import motion
 from meteorcraft_ui.ui.settings import _segments
 from meteorcraft_ui.ui.theme import apply_theme
+from meteorcraft_ui.ui.widgets import NavigationButton
 
 
 class ControlMotionTests(unittest.TestCase):
@@ -87,6 +88,66 @@ class ControlMotionTests(unittest.TestCase):
         self.assertTrue(buttons["a"].isChecked())
         motion.reveal(buttons["a"])
         self.assertFalse(hasattr(buttons["a"], "_motion_accent"))
+
+    def test_segment_and_remove_button_fade_in_both_directions(self):
+        group = QButtonGroup(self.host)
+        segment = QPushButton("Hα 照片 4")
+        segment.setProperty("role", "materialPurpose")
+        segment.setCheckable(True)
+        group.addButton(segment)
+        remove = QPushButton("×")
+        remove.setProperty("role", "materialRemove")
+        for button in (segment, remove):
+            self.layout.addWidget(button)
+        self.host.show()
+        self.app.processEvents()
+        for button in (segment, remove):
+            with self.subTest(role=button.property("role")):
+                surface = button._motion_surface
+                QApplication.sendEvent(button, QEvent(QEvent.Leave))
+                surface.finish()
+                if button is remove:
+                    button.setProperty("rowHover", True)
+                else:
+                    QApplication.sendEvent(button, QEvent(QEvent.Enter))
+                surface.animation.pause()
+                surface.animation.setCurrentTime(80)
+                def alpha():
+                    return button.grab().toImage().pixelColor(8, 8).alpha()
+                middle = alpha()
+                self.assertGreater(middle, 0)
+                self.assertLess(middle, 255)
+                if button is remove:
+                    button.setProperty("rowHover", False)
+                else:
+                    QApplication.sendEvent(button, QEvent(QEvent.Leave))
+                self.assertAlmostEqual(alpha(), middle, delta=2)
+                surface.animation.pause()
+                surface.animation.setCurrentTime(95)
+                self.assertLess(alpha(), middle)
+                self.assertFalse(button.isChecked())
+
+    def test_navigation_background_reverses_without_changing_selection(self):
+        button = NavigationButton()
+        button.setProperty("role", "nav")
+        button.setText("返回首页")
+        button.setCheckable(True)
+        self.layout.addWidget(button)
+        self.host.show()
+        self.app.processEvents()
+        QApplication.sendEvent(button, QEvent(QEvent.Leave))
+        button._hover.snap(0)
+        QApplication.sendEvent(button, QEvent(QEvent.Enter))
+        QTest.qWait(65)
+        def opacity():
+            return button.grab().toImage().pixelColor(button.width() - 8, 8).alpha()
+        middle = opacity()
+        self.assertTrue(0 < middle < 255)
+        QApplication.sendEvent(button, QEvent(QEvent.Leave))
+        self.assertAlmostEqual(opacity(), middle, delta=1)
+        QTest.qWait(130)
+        self.assertLess(opacity(), middle)
+        self.assertFalse(button.isChecked())
 
     def test_windows_preference_failure_uses_static_feedback(self):
         self.app.setProperty("meteorcraftReducedMotion", None)

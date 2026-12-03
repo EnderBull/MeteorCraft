@@ -584,7 +584,7 @@ QPushButton[headerSecondary="true"]:enabled:hover {{ background: {surface_2}; co
 QPushButton[headerSecondary="true"]:disabled {{ color: {text_tertiary}; }}
 QPushButton[headerSecondary="true"][keyboardFocus="true"]:focus {{ border: 2px solid {accent_outline}; }}
 QPushButton[role="materialRemove"] {{ margin: 7px 3px; padding: 0 3px; min-height: 0; background: transparent; border-color: transparent; color: {text_secondary}; }}
-QPushButton[role="materialRemove"][rowHover="true"], QPushButton[role="materialRemove"]:hover {{ background: {surface_3}; }}
+QPushButton[role="materialRemove"]:hover {{ background: {surface_3}; }}
 QPushButton[role="materialRemove"][keyboardFocus="true"]:focus {{ border: 2px solid {accent_outline}; }}
 QPushButton[role="headerAction"] {{ min-height: {medium_content}px; max-height: {medium_content}px; }}
 QToolButton[role="nav"] {{ min-height: {nav_content}px; max-height: {nav_content}px; }}
@@ -617,6 +617,7 @@ def apply_theme(app, mode="dark"):
     """Apply the selected palette and stylesheet to the QApplication."""
     from .control_motion import ControlMotionInstaller
     from .focus import KeyboardFocusFilter, KeyboardFocusStyle
+    from .item_hover import install_item_hover
 
     mode = "light" if mode == "light" else "dark"
     TOKENS.update(_LIGHT_TOKENS if mode == "light" else _DARK_TOKENS)
@@ -628,6 +629,7 @@ def apply_theme(app, mode="dark"):
         app.installEventFilter(app._meteorcraft_focus_filter)
         app._meteorcraft_motion_filter = ControlMotionInstaller(app)
         app.installEventFilter(app._meteorcraft_motion_filter)
+        install_item_hover(app)
         families = QFontDatabase().families()
         for family in ("Microsoft YaHei UI", "Segoe UI Variable Text", "Segoe UI"):
             if family in families:

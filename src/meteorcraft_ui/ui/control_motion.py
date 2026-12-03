@@ -75,7 +75,8 @@ class _SegmentSlide(QFrame):
             return
         if (sip.isdeleted(button) or not button.isVisible() or not button.isChecked()
                 or button.x() != self.left.target or button.x() + button.width() != self.right.target
-                or (self.left.value == self.left.target and self.right.value == self.right.target)):
+                or all(abs(edge.value - edge.target) < .35 and abs(edge.velocity) < 16
+                       for edge in (self.left, self.right))):
             self.finish()
             return
         left = round(self.left.value)
@@ -88,13 +89,12 @@ class _ButtonSurface(QObject):
     def __init__(self, button):
         super().__init__(button)
         self.button = button
-        self.state = "hover" if button.underMouse() else "idle"
+        self.state = self._pointer_state()
         self.first = self.last = None
         self.signature = None
         self.animation = QVariantAnimation(self)
         self.animation.setStartValue(0.0)
         self.animation.setEndValue(1.0)
-        self.animation.setEasingCurve(QEasingCurve.OutCubic)
         self.animation.valueChanged.connect(lambda value: button.update())
         self.animation.finished.connect(self.finish)
         self.slide = None
@@ -105,17 +105,19 @@ class _ButtonSurface(QObject):
                 self.slide = bar._motion_segment = _SegmentSlide(bar)
             button.pressed.connect(lambda: self.slide.remember(button))
             button.clicked.connect(lambda: self.slide.go(button))
-        else:
-            button.pressed.connect(lambda: self.change("pressed"))
-            button.released.connect(lambda: self.change("hover" if button.underMouse() else "idle"))
+        button.pressed.connect(lambda: self.change("pressed"))
+        button.released.connect(lambda: self.change(self._pointer_state()))
         button.installEventFilter(self)
+
+    def _pointer_state(self):
+        return "hover" if self.button.underMouse() or self.button.property("rowHover") else "idle"
 
     def _signature(self):
         button = self.button
-        return (button.text(), button.icon().cacheKey(), button.isChecked(),
+        return (button.text(), button.icon().cacheKey(), button.isChecked(), button.property("motionSliding"),
                 button.hasFocus(), button.property("keyboardFocus"), button.size())
 
-    def _render(self, state):
+    def _draw(self, painter, state):
         # Paint with the production style. It owns borders, icons, menu arrows,
         # padding and keyboard focus. No window, widget, or canvas is captured.
         button = self.button
@@ -127,16 +129,20 @@ class _ButtonSurface(QObject):
             option.state |= QStyle.State_MouseOver
         if state == "pressed":
             option.state |= QStyle.State_Sunken
+        if tool:
+            button.style().drawComplexControl(QStyle.CC_ToolButton, option, painter, button)
+        else:
+            button.style().drawControl(QStyle.CE_PushButton, option, painter, button)
+
+    def _render(self, state):
+        button = self.button
         ratio = button.devicePixelRatioF()
         size = QSize(round(button.width() * ratio), round(button.height() * ratio))
         image = QImage(size, QImage.Format_ARGB32_Premultiplied)
         image.setDevicePixelRatio(ratio)
         image.fill(Qt.transparent)
         painter = QPainter(image)
-        if tool:
-            button.style().drawComplexControl(QStyle.CC_ToolButton, option, painter, button)
-        else:
-            button.style().drawControl(QStyle.CE_PushButton, option, painter, button)
+        self._draw(painter, state)
         painter.end()
         return image
 
@@ -165,7 +171,8 @@ class _ButtonSurface(QObject):
         self.animation.stop()
         self.first, self.last = first, self._render(state)
         self.signature = signature
-        self.animation.setDuration(65 if state == "pressed" else 100)
+        self.animation.setEasingCurve(QEasingCurve.OutQuad if state == "pressed" else QEasingCurve.InOutSine)
+        self.animation.setDuration({"pressed": 65, "hover": 160, "idle": 190}[state])
         self.animation.start()
         button.update()
 
@@ -183,20 +190,26 @@ class _ButtonSurface(QObject):
             if self.slide is not None and self.slide.destination is button and kind in (
                     QEvent.Hide, QEvent.Resize, QEvent.EnabledChange):
                 self.slide.finish()
-            self.state = "hover" if button.underMouse() else "idle"
-        elif self.slide is None:
-            if kind == QEvent.Enter:
-                self.change("pressed" if button.isDown() else "hover")
-            elif kind == QEvent.Leave:
-                self.change("idle")
-            elif kind == QEvent.Paint and self.first is not None:
-                if self.signature != self._signature():
-                    self.finish()
-                else:
-                    painter = QPainter(button)
-                    painter.drawImage(0, 0, self._blend())
-                    painter.end()
-                    return True
+            self.state = self._pointer_state()
+        elif kind == QEvent.Enter:
+            self.change("pressed" if button.isDown() else "hover")
+        elif kind == QEvent.Leave:
+            self.change("hover" if button.property("rowHover") else "idle")
+        elif kind == QEvent.DynamicPropertyChange and event.propertyName() == b"rowHover":
+            self.change("pressed" if button.isDown() else self._pointer_state())
+        elif kind == QEvent.Paint:
+            if self.first is not None and self.signature != self._signature():
+                self.finish()
+            if self.first is not None:
+                painter = QPainter(button)
+                painter.drawImage(0, 0, self._blend())
+                painter.end()
+                return True
+            if button.property("rowHover") and button.isEnabled() and not button.underMouse():
+                painter = QPainter(button)
+                self._draw(painter, self.state)
+                painter.end()
+                return True
         return False
 
 
@@ -204,7 +217,8 @@ class ControlMotionInstaller(QObject):
     """Enroll application buttons as they appear, including late-created dialogs."""
 
     def eventFilter(self, widget, event):
-        if (event.type() == QEvent.Show and type(widget) in (QPushButton, QToolButton)
+        if (event.type() == QEvent.Show and isinstance(widget, (QPushButton, QToolButton))
+                and widget.property("role") != "nav"
                 and not hasattr(widget, "_motion_surface")
                 and (sip.ispycreated(widget) or isinstance(widget.parentWidget(), QDialogButtonBox))):
             widget._motion_surface = _ButtonSurface(widget)

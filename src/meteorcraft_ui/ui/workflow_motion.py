@@ -2,7 +2,7 @@
 
 from PyQt5.QtCore import QEasingCurve, QElapsedTimer, QEvent, QPoint, QPointF, QRect, QRectF, Qt, QVariantAnimation
 from PyQt5.QtGui import QColor, QPainter, QPen, QPolygonF, QRegion
-from PyQt5.QtWidgets import QApplication, QTableView, QToolButton, QWidget
+from PyQt5.QtWidgets import QApplication, QLayout, QTableView, QToolButton, QVBoxLayout, QWidget, QWIDGETSIZE_MAX
 
 from .motion import SpringValue, highlight, reduced_motion
 from .theme import TOKENS
@@ -110,11 +110,17 @@ class DisclosureButton(QToolButton):
 
     def bind_body(self, body, arrow):
         self.body, self.arrow = body, arrow
+        self._viewport = QWidget(self.parentWidget())
+        layout = QVBoxLayout(self._viewport)
+        layout.setSizeConstraint(QLayout.SetNoConstraint)
+        layout.setContentsMargins(0, 8, 0, 0)
+        layout.addWidget(body, 0, Qt.AlignTop)
         self._activating = False
-        self._height = 0
-        self._progress = SpringValue(self, self._display, float(self.isChecked()), settle_ms=190)
+        self._animating = False
+        self._progress = SpringValue(self, self._display, settle_ms=190)
         self.toggled.connect(self._set_open)
-        self._display(float(self.isChecked()))
+        self._settle()
+        return self._viewport
 
     def nextCheckState(self):
         self._activating = True
@@ -129,36 +135,53 @@ class DisclosureButton(QToolButton):
             self.setFocus(Qt.OtherFocusReason)
         self.body.setEnabled(opened)
         if self._activating and self.isVisible() and not reduced_motion():
-            if self.body.isHidden() or self.body.maximumHeight() == 16777215:
-                width = self.parentWidget().contentsRect().width()
-                layout = self.parentWidget().layout()
-                margins = layout.contentsMargins()
-                width -= margins.left() + margins.right()
-                self._height = max(1, self.body.layout().totalHeightForWidth(width),
-                                   self.body.sizeHint().height() if self.body.isHidden() else self.body.height())
-            self.body.show()
-            self._progress.move_to(float(opened))
+            if not self._animating:
+                start = 0 if self._viewport.isHidden() else self._viewport.height()
+                self._progress.snap(start)
+                self._viewport.show()
+                self._animating = True
+            self._retarget()
         else:
-            self._progress.snap(float(opened))
+            self._settle()
+
+    def _retarget(self):
+        # The form stays at full height inside the clipped viewport.
+        layout = self.body.layout()
+        height = (layout.totalHeightForWidth(self.width()) if layout.hasHeightForWidth()
+                  else layout.sizeHint().height())
+        self.body.setFixedHeight(height)
+        self._open_height = height + self._viewport.layout().contentsMargins().top()
+        self._progress.move_to(self._open_height if self.isChecked() else 0)
+        self._display(self._progress.value)
 
     def _display(self, value):
-        fraction = max(0., min(1., value))
-        self.arrow.set_fraction(fraction)
-        if (value == 0 and not self.isChecked()) or (value == 1 and self.isChecked()):
-            self.body.setVisible(self.isChecked())
-            self.body.setMaximumHeight(16777215 if self.isChecked() else 0)
+        if not self._animating:
+            return
+        if value == self._progress.target:
+            self._settle()
         else:
-            self.body.setMaximumHeight(round(self._height * fraction))
+            self.arrow.set_fraction(max(0., min(1., value / self._open_height)))
+            self._viewport.setFixedHeight(max(0, round(value)))
+
+    def _settle(self):
+        self._animating = False
+        self._progress.stop()
+        self._viewport.setVisible(self.isChecked())
+        self._viewport.setMinimumHeight(0)
+        self._viewport.setMaximumHeight(QWIDGETSIZE_MAX if self.isChecked() else 0)
+        self.body.setMinimumHeight(0)
+        self.body.setMaximumHeight(QWIDGETSIZE_MAX)
+        self.arrow.set_fraction(float(self.isChecked()))
 
     def hideEvent(self, event):
         if hasattr(self, "_progress"):
-            self._progress.snap(float(self.isChecked()))
+            self._settle()
         super().hideEvent(event)
 
     def resizeEvent(self, event):
-        if hasattr(self, "_progress") and event.size().width() != event.oldSize().width():
-            self._progress.snap(float(self.isChecked()))
         super().resizeEvent(event)
+        if getattr(self, "_animating", False) and event.size().width() != event.oldSize().width():
+            self._retarget()
 
 
 class DisclosureArrow(QWidget):
